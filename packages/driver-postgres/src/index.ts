@@ -300,13 +300,17 @@ function readQueryConnection(query: unknown): PgConnectionStatusRef | undefined 
 
 export interface InternalPgQueryHandle extends QueryHandle {
   _cancel(): Promise<void>
+  _close(): Promise<void>
 }
+
+const closedByNextQueryMessage = "Result closed because another query started on this session"
 
 export function createPgQueryHandle(
   reserved: postgres.ReservedSql<{ bigint: bigint }>,
   sqlText: string,
   params: unknown[] | undefined,
   onConnection: (conn: PgConnectionStatusRef | undefined) => void,
+  onStart?: (handle: InternalPgQueryHandle) => Promise<void>,
 ): InternalPgQueryHandle {
   let pending: ({ cancel(): Promise<void> } & PgQueryWithConnection) | null = null
   let iterator: AsyncIterator<unknown[][]> | null = null
@@ -314,6 +318,8 @@ export function createPgQueryHandle(
   let affected: number | null = null
   let exhausted = false
   let cancelled = false
+  let closed = false
+  let inflight: Promise<unknown> | null = null
   let buffered: Row[] = []
   let startPromise: Promise<void> | null = null
 
@@ -326,18 +332,24 @@ export function createPgQueryHandle(
     if (cancelled) {
       return Promise.reject(createDriverError("cancelled", "Query cancelled"))
     }
+    if (closed) {
+      return Promise.reject(createDriverError("cancelled", closedByNextQueryMessage))
+    }
     if (startPromise) {
       return startPromise
     }
     startPromise = (async () => {
       try {
+        // One connection serves one open cursor at a time: close the previous unfinished one first.
+        await onStart?.(handle)
         const q = reserved
           .unsafe(sqlText, (params ?? []) as postgres.SerializableParameter[])
           .values()
         pending = q as unknown as { cancel(): Promise<void> } & PgQueryWithConnection
         const iter = q.cursor(Math.max(1, batchSize))[Symbol.asyncIterator]()
         iterator = iter
-        const first = await iter.next()
+        inflight = iter.next()
+        const first = (await inflight) as IteratorResult<unknown[][]>
         syncConnection()
         const meta =
           (first.value as unknown as {
@@ -368,7 +380,7 @@ export function createPgQueryHandle(
     return startPromise
   }
 
-  return {
+  const handle: InternalPgQueryHandle = {
     async columns(): Promise<Column[]> {
       await startIfNeeded(1000)
       return cols ?? []
@@ -379,6 +391,9 @@ export function createPgQueryHandle(
       if (cancelled) {
         throw createDriverError("cancelled", "Query cancelled")
       }
+      if (closed) {
+        throw createDriverError("cancelled", closedByNextQueryMessage)
+      }
       if (buffered.length > 0) {
         const out = buffered.splice(0, limit)
         return out
@@ -387,7 +402,8 @@ export function createPgQueryHandle(
         return null
       }
       try {
-        const next = await iterator.next()
+        inflight = iterator.next()
+        const next = (await inflight) as IteratorResult<unknown[][]>
         syncConnection()
         if (next.done || !next.value || next.value.length === 0) {
           exhausted = true
@@ -418,7 +434,19 @@ export function createPgQueryHandle(
         await pending.cancel()
       }
     },
+    async _close(): Promise<void> {
+      if (exhausted) return
+      closed = true
+      exhausted = true
+      buffered = []
+      // Wait for an in-flight batch so that return() can close the cursor.
+      await inflight?.catch(() => undefined)
+      const open = iterator
+      iterator = null
+      await open?.return?.()
+    },
   }
+  return handle
 }
 
 function mapRelkind(relkind: string): DbObjectKind {
@@ -603,14 +631,44 @@ export function createPgSession(
   // Decision on #4: read ReadyForQuery transaction status from postgres@4.2.0's
   // internal `query.connection.status` ('I' | 'T' | 'E'). postgres is pinned to 4.2.0.
   let pgConnection: PgConnectionStatusRef | undefined
-  const introspect = createPgIntrospector(reserved)
+  let activeHandle: InternalPgQueryHandle | null = null
+
+  // The reserved connection serves one open cursor at a time, so anything that
+  // sends a query first closes the previous handle's unfinished cursor.
+  const takeConnection = async (next: InternalPgQueryHandle | null): Promise<void> => {
+    const previous = activeHandle
+    activeHandle = next
+    if (previous && previous !== next) await previous._close()
+  }
+
+  const pgIntrospector = createPgIntrospector(reserved)
+  const introspect: Introspector = {
+    async schemas() {
+      await takeConnection(null)
+      return pgIntrospector.schemas()
+    },
+    async objects(schema) {
+      await takeConnection(null)
+      return pgIntrospector.objects(schema)
+    },
+    async describe(schema, name) {
+      await takeConnection(null)
+      return pgIntrospector.describe(schema, name)
+    },
+  }
 
   return {
     introspect,
     execute(querySql: string, params?: unknown[]): QueryHandle {
-      return createPgQueryHandle(reserved, querySql, params, (conn) => {
-        if (conn) pgConnection = conn
-      })
+      return createPgQueryHandle(
+        reserved,
+        querySql,
+        params,
+        (conn) => {
+          if (conn) pgConnection = conn
+        },
+        takeConnection,
+      )
     },
     async cancel(handle: QueryHandle): Promise<void> {
       await (handle as InternalPgQueryHandle)._cancel?.()
@@ -622,16 +680,38 @@ export function createPgSession(
       explain: {
         label: "Query Plan",
         async run(querySql: string): Promise<unknown> {
-          const prefix = options.readOnly
-            ? "EXPLAIN (FORMAT JSON) "
-            : "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
-          const rows = await reserved.unsafe(prefix + querySql)
-          return rows[0]?.["QUERY PLAN"] ?? rows
+          await takeConnection(null)
+          // Use cursor() to force PostgreSQL extended protocol so multi-statement inputs are rejected
+          for await (const batch of reserved
+            .unsafe("EXPLAIN (FORMAT JSON) " + querySql, [])
+            .cursor(1)) {
+            return batch[0]?.["QUERY PLAN"] ?? batch
+          }
+          return null
+        },
+      },
+      explainAnalyze: {
+        label: "Query Plan (ANALYZE)",
+        async run(querySql: string): Promise<unknown> {
+          if (options.readOnly) {
+            throw createDriverError(
+              "other",
+              "EXPLAIN ANALYZE executes the query and is disabled on read-only connections",
+            )
+          }
+          await takeConnection(null)
+          for await (const batch of reserved
+            .unsafe("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + querySql, [])
+            .cursor(1)) {
+            return batch[0]?.["QUERY PLAN"] ?? batch
+          }
+          return null
         },
       },
       reservedKeywords: {
         label: "Reserved Keywords",
         async run(): Promise<string[]> {
+          await takeConnection(null)
           return fetchPostgresReservedKeywords(reserved)
         },
       },

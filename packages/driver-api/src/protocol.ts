@@ -1,3 +1,4 @@
+import type { ExportFormat } from "./export.ts"
 import type {
   Column,
   DbObject,
@@ -54,6 +55,13 @@ export type WorkerRequestPayload =
       sql: string
     }
   | {
+      type: "export"
+      queryId: number
+      format: ExportFormat
+      destinationPath: string
+      batchSize?: number
+    }
+  | {
       type: "close"
     }
 
@@ -98,12 +106,19 @@ export type WorkerResult =
       value: unknown
     }
   | {
+      type: "export"
+      rowsWritten: number
+      destinationPath: string
+      format: ExportFormat
+    }
+  | {
       type: "close"
     }
 
 export type WorkerResponse =
   | { id: number; ok: true; result: WorkerResult }
   | { id: number; ok: false; error: DriverError }
+  | { id: number; event: "export-progress"; rowsWritten: number }
 
 export interface WorkerMessageTarget {
   postMessage(message: unknown): void

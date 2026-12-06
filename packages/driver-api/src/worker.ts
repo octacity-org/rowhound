@@ -1,3 +1,4 @@
+import { exportQueryHandle } from "./export.ts"
 import type { WorkerMessageTarget, WorkerRequest, WorkerResponse } from "./protocol.ts"
 import { createDriverError, toDriverError, type Driver, type QueryHandle, type Session } from "./types.ts"
 
@@ -5,6 +6,7 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
   let session: Session | null = null
   let nextQueryId = 1
   const queries = new Map<number, QueryHandle>()
+  const cancelledQueries = new Set<number>()
 
   const send = (response: WorkerResponse) => {
     target.postMessage(response)
@@ -105,6 +107,7 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
           if (!session) {
             throw createDriverError("connection-lost", "Session is not connected")
           }
+          cancelledQueries.add(request.queryId)
           const handle = queries.get(request.queryId)
           if (handle && session.cancel) {
             await session.cancel(handle)
@@ -167,8 +170,44 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
           return
         }
 
+        case "export": {
+          const handle = queries.get(request.queryId)
+          if (!handle) {
+            throw createDriverError("other", `Query handle ${request.queryId} is not open`)
+          }
+          try {
+            const exported = await exportQueryHandle(
+              handle,
+              {
+                format: request.format,
+                destinationPath: request.destinationPath,
+                batchSize: request.batchSize,
+                onProgress: (rowsWritten) => {
+                  send({ id: request.id, event: "export-progress", rowsWritten })
+                },
+              },
+              () => cancelledQueries.has(request.queryId),
+            )
+            send({
+              id: request.id,
+              ok: true,
+              result: {
+                type: "export",
+                rowsWritten: exported.rowsWritten,
+                destinationPath: exported.destinationPath,
+                format: exported.format,
+              },
+            })
+          } finally {
+            queries.delete(request.queryId)
+            cancelledQueries.delete(request.queryId)
+          }
+          return
+        }
+
         case "close": {
           queries.clear()
+          cancelledQueries.clear()
           if (session) {
             const current = session
             session = null

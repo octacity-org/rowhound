@@ -53,6 +53,16 @@ export {
 } from "./conformance.ts"
 
 export {
+  cellToJsonValue,
+  escapeCsvField,
+  exportQueryHandle,
+  formatCsvCell,
+  type ExportFormat,
+  type ExportOptions,
+  type ExportResult,
+} from "./export.ts"
+
+export {
   allocateFreePort,
   buildSshArgs,
   classifySshStderr,

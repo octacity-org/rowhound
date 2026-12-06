@@ -1,3 +1,4 @@
+import type { ExportOptions, ExportResult } from "./export.ts"
 import type {
   WorkerLike,
   WorkerRequest,
@@ -44,12 +45,14 @@ export interface DriverQueryHandle {
   columns(): Promise<Column[]>
   fetch(maxRows: number): Promise<Row[] | null>
   rowsAffected(): Promise<number | null>
+  export(options: ExportOptions): Promise<ExportResult>
   cancel(): Promise<void>
 }
 
 interface PendingRequest {
   resolve: (result: WorkerResult) => void
   reject: (error: DriverError) => void
+  onProgress?: (rowsWritten: number) => void
 }
 
 export class DriverSession {
@@ -119,6 +122,12 @@ export class DriverSession {
       }
       const entry = this.pending.get(response.id)
       if (!entry) return
+      if ("event" in response) {
+        if (response.event === "export-progress") {
+          entry.onProgress?.(response.rowsWritten)
+        }
+        return
+      }
       this.pending.delete(response.id)
       if (response.ok) {
         entry.resolve(response.result)
@@ -187,6 +196,23 @@ export class DriverSession {
           maxRows,
         })) as Extract<WorkerResult, { type: "fetch" }>
         return res.rows
+      },
+      export: async (options: ExportOptions): Promise<ExportResult> => {
+        const res = (await this.send(
+          {
+            type: "export",
+            queryId,
+            format: options.format,
+            destinationPath: options.destinationPath,
+            batchSize: options.batchSize,
+          },
+          options.onProgress,
+        )) as Extract<WorkerResult, { type: "export" }>
+        return {
+          rowsWritten: res.rowsWritten,
+          destinationPath: res.destinationPath,
+          format: res.format,
+        }
       },
       cancel: async () => {
         await this.cancelQuery(queryId)
@@ -262,14 +288,17 @@ export class DriverSession {
     this.pending.clear()
   }
 
-  private send(payload: WorkerRequestPayload): Promise<WorkerResult> {
+  private send(
+    payload: WorkerRequestPayload,
+    onProgress?: (rowsWritten: number) => void,
+  ): Promise<WorkerResult> {
     if (this.closed || this.lost || !this.worker) {
       return Promise.reject(createDriverError("connection-lost", "Session is not connected"))
     }
     const id = this.nextRequestId++
     const message: WorkerRequest = { ...payload, id }
     return new Promise<WorkerResult>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
+      this.pending.set(id, { resolve, reject, onProgress })
       this.worker!.postMessage(message)
     })
   }
