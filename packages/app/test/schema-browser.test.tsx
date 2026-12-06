@@ -1,25 +1,30 @@
 import { describe, expect, test, vi } from "vitest"
 import { flush } from "solid-js"
 import { flushMutations, render, type RenderOptions } from "@solo/solid"
+import type { Introspector } from "@rowhound/driver-api"
 import {
   buildSelectTop100Sql,
   createSchemaTreeController,
   getSchemaContextMenuItems,
+  objectKey,
   type MetadataSessionSource,
-  type SchemaIntrospector,
 } from "../src/schema/schema-tree"
 import { SchemaBrowser } from "../src/schema/SchemaBrowser"
 
 function createMockIntrospector() {
-  const schemas = vi.fn(async () => ["main", "analytics"])
-  const objects = vi.fn(async (schema: string) =>
-    schema === "main"
-      ? [
-          { schema: "main", name: "users", kind: "table" as const },
-          { schema: "main", name: "active_users", kind: "view" as const },
-        ]
-      : [{ schema: "analytics", name: "events", kind: "table" as const }],
-  )
+  const schemas = vi.fn(async () => ["main", "analytics", "a.b"])
+  const objects = vi.fn(async (schema: string) => {
+    if (schema === "main") {
+      return [
+        { schema: "main", name: "users", kind: "table" as const },
+        { schema: "main", name: "active_users", kind: "view" as const },
+      ]
+    }
+    if (schema === "a.b") {
+      return [{ schema: "a.b", name: "c", kind: "table" as const }]
+    }
+    return [{ schema: "analytics", name: "events", kind: "table" as const }]
+  })
   const describe = vi.fn(async (_schema: string, name: string) => ({
     columns: [
       { name: "id", type: "INTEGER", nullable: false, primaryKey: true },
@@ -28,7 +33,7 @@ function createMockIntrospector() {
     indexes: [{ name: `idx_${name}_email`, columns: ["email"], unique: true }],
     constraints: [{ name: `pk_${name}`, kind: "primary-key" as const, columns: ["id"] }],
   }))
-  const introspect: SchemaIntrospector = { schemas, objects, describe }
+  const introspect: Introspector = { schemas, objects, describe }
   return { introspect, schemas, objects, describe }
 }
 
@@ -67,20 +72,20 @@ function createMinimalRenderer() {
 }
 
 describe("Schema browser (#21)", () => {
-  test("lazily loads schemas -> tables/views -> columns, indexes, and constraints using metadataSession()", async () => {
+  test("lazily loads schemas -> tables/views -> columns, indexes, and constraints using metadata()", async () => {
     const mock = createMockIntrospector()
-    const metadataSession = vi.fn(async () => ({ introspect: mock.introspect }))
-    const source: MetadataSessionSource = { metadataSession }
+    const metadata = vi.fn(async () => ({ introspect: mock.introspect }))
+    const source: MetadataSessionSource = { metadata }
 
     const tree = createSchemaTreeController(source)
     await tree.loadSchemas()
 
     // Only schemas are fetched initially; objects and describe are lazy
-    expect(metadataSession).toHaveBeenCalledTimes(1)
+    expect(metadata).toHaveBeenCalledTimes(1)
     expect(mock.schemas).toHaveBeenCalledTimes(1)
     expect(mock.objects).not.toHaveBeenCalled()
     expect(mock.describe).not.toHaveBeenCalled()
-    expect(tree.state().schemas).toEqual(["main", "analytics"])
+    expect(tree.state().schemas).toEqual(["main", "analytics", "a.b"])
 
     // Expanding a schema fetches its tables and views once
     await tree.toggleSchema("main")
@@ -100,29 +105,29 @@ describe("Schema browser (#21)", () => {
     await tree.toggleObject("main", "users")
     expect(mock.describe).toHaveBeenCalledTimes(1)
     expect(mock.describe).toHaveBeenCalledWith("main", "users")
-    const detail = tree.state().detailsByObject["main.users"]
+    const detail = tree.state().detailsByObject[objectKey("main", "users")]
     expect(detail?.columns.map((c) => c.name)).toEqual(["id", "email"])
     expect(detail?.indexes.map((i) => i.name)).toEqual(["idx_users_email"])
     expect(detail?.constraints.map((c) => c.kind)).toEqual(["primary-key"])
   })
 
-  test("refresh invalidates cache and reloads expanded schemas and objects", async () => {
+  test("refresh invalidates cache and reloads expanded schemas and objects including dotted schema names", async () => {
     const mock = createMockIntrospector()
     const tree = createSchemaTreeController({
-      metadataSession: async () => ({ introspect: mock.introspect }),
+      metadata: async () => ({ introspect: mock.introspect }),
     })
 
     await tree.loadSchemas()
-    await tree.toggleSchema("main")
-    await tree.toggleObject("main", "users")
-    expect(mock.schemas).toHaveBeenCalledTimes(1)
-    expect(mock.objects).toHaveBeenCalledTimes(1)
-    expect(mock.describe).toHaveBeenCalledTimes(1)
+    await tree.toggleSchema("a.b")
+    await tree.toggleObject("a.b", "c")
+    expect(mock.describe).toHaveBeenCalledWith("a.b", "c")
+    expect(objectKey("a", "b.c")).not.toBe(objectKey("a.b", "c"))
 
     await tree.refresh()
     expect(mock.schemas).toHaveBeenCalledTimes(2)
     expect(mock.objects).toHaveBeenCalledTimes(2)
     expect(mock.describe).toHaveBeenCalledTimes(2)
+    expect(mock.describe).toHaveBeenLastCalledWith("a.b", "c")
   })
 
   test("builds quoted select top 100 SQL and provides context menu actions", () => {
@@ -151,7 +156,7 @@ describe("Schema browser (#21)", () => {
   test("renders SchemaBrowser tree nodes and refresh button in Solo", async () => {
     const mock = createMockIntrospector()
     const tree = createSchemaTreeController({
-      metadataSession: async () => ({ introspect: mock.introspect }),
+      metadata: async () => ({ introspect: mock.introspect }),
     })
     await tree.loadSchemas()
     await tree.toggleSchema("main")

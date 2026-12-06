@@ -1,62 +1,35 @@
 import { createSignal, type Accessor } from "solid-js"
+import type {
+  DbObject,
+  DbObjectKind,
+  DriverConnection,
+  Introspector,
+  ObjectDetail,
+} from "@rowhound/driver-api"
 
-export type SchemaObjectKind = "table" | "view" | "materialized-view" | "other"
+export type { DbObject, DbObjectKind, Introspector, ObjectDetail }
 
-export interface SchemaObject {
-  schema: string
-  name: string
-  kind: SchemaObjectKind
-}
-
-export interface SchemaColumn {
-  name: string
-  type: string
-  nullable: boolean
-  defaultValue?: string | null
-  primaryKey?: boolean
-}
-
-export interface SchemaIndex {
-  name: string
-  columns: string[]
-  unique: boolean
-}
-
-export interface SchemaConstraint {
-  name: string
-  kind: "primary-key" | "unique" | "foreign-key" | "check"
-  columns: string[]
-  referencedTable?: string
-  referencedColumns?: string[]
-}
-
-export interface SchemaObjectDetail {
-  columns: SchemaColumn[]
-  indexes: SchemaIndex[]
-  constraints: SchemaConstraint[]
-}
-
-/** Structural match for `@rowhound/driver-api`'s `Introspector`. */
-export interface SchemaIntrospector {
-  schemas(): Promise<string[]>
-  objects(schema: string): Promise<SchemaObject[]>
-  describe(schema: string, name: string): Promise<SchemaObjectDetail>
-}
-
-/** Structural match for `@rowhound/driver-api`'s `DriverConnection`. */
+/** Matches `DriverConnection.metadata()` so browsing never waits behind a running query. */
 export interface MetadataSessionSource {
-  metadataSession(): Promise<{ introspect: SchemaIntrospector }>
+  metadata(): Promise<{ introspect: Introspector }>
 }
+
+// Compile-time check: a real DriverConnection must be assignable to MetadataSessionSource.
+type _AssertDriverConnectionCompatible = DriverConnection extends MetadataSessionSource
+  ? true
+  : never
+const _driverConnectionCheck: _AssertDriverConnectionCompatible = true
+void _driverConnectionCheck
 
 export interface SchemaTreeState {
   schemas: string[]
   loadingSchemas: boolean
   expandedSchemas: ReadonlySet<string>
   loadingObjects: ReadonlySet<string>
-  objectsBySchema: Record<string, SchemaObject[]>
+  objectsBySchema: Record<string, DbObject[]>
   expandedObjects: ReadonlySet<string>
   loadingDetails: ReadonlySet<string>
-  detailsByObject: Record<string, SchemaObjectDetail>
+  detailsByObject: Record<string, ObjectDetail>
   error: string | null
 }
 
@@ -70,7 +43,7 @@ export interface SchemaTreeController {
 
 export type SchemaContextTarget =
   | { kind: "schema"; schema: string }
-  | { kind: "object"; schema: string; name: string; objectKind: SchemaObjectKind }
+  | { kind: "object"; schema: string; name: string; objectKind: DbObjectKind }
   | { kind: "member"; schema: string; objectName: string; name: string }
 
 export interface SchemaContextMenuCallbacks {
@@ -86,7 +59,24 @@ export interface SchemaContextMenuItem {
 }
 
 export function objectKey(schema: string, name: string): string {
-  return `${schema}.${name}`
+  return JSON.stringify([schema, name])
+}
+
+export function parseObjectKey(key: string): [schema: string, name: string] | null {
+  try {
+    const parsed: unknown = JSON.parse(key)
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "string"
+    ) {
+      return [parsed[0], parsed[1]]
+    }
+    return null
+  } catch {
+    return null
+  }
 }
 
 export function defaultQuoteIdentifier(name: string): string {
@@ -163,8 +153,8 @@ export function createSchemaTreeController(
     error: null,
   })
 
-  async function getIntrospector(): Promise<SchemaIntrospector> {
-    const session = await source.metadataSession()
+  async function getIntrospector(): Promise<Introspector> {
+    const session = await source.metadata()
     return session.introspect
   }
 
@@ -289,11 +279,9 @@ export function createSchemaTreeController(
       await fetchObjects(schema)
     }
     for (const key of expandedObjects) {
-      const dot = key.indexOf(".")
-      if (dot > 0) {
-        const schema = key.slice(0, dot)
-        const name = key.slice(dot + 1)
-        await fetchDetail(schema, name)
+      const pair = parseObjectKey(key)
+      if (pair) {
+        await fetchDetail(pair[0], pair[1])
       }
     }
   }

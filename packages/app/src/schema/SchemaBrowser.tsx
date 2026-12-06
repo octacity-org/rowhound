@@ -10,8 +10,8 @@ import {
 import {
   getSchemaContextMenuItems,
   objectKey,
+  type DbObjectKind,
   type SchemaContextTarget,
-  type SchemaObjectKind,
   type SchemaTreeController,
 } from "./schema-tree"
 
@@ -25,7 +25,7 @@ export interface SchemaBrowserProps {
   borderColor?: string
 }
 
-function objectKindBadge(kind: SchemaObjectKind): string {
+function objectKindBadge(kind: DbObjectKind): string {
   switch (kind) {
     case "table":
       return "T"
@@ -68,7 +68,12 @@ export function SchemaBrowser(props: SchemaBrowserProps) {
           items.find((item) => item.id === selectedId)?.run()
         },
       )
-      void menu.show(event).finally(() => menu.dispose())
+      void menu
+        .show(event)
+        .catch((error) => {
+          console.error("Failed to open schema context menu:", error)
+        })
+        .finally(() => menu.dispose())
     } catch {
       // Renderer without native context menu capability (e.g. minimal test mock)
     }
@@ -167,7 +172,7 @@ export function SchemaBrowser(props: SchemaBrowserProps) {
                       return (
                         <View style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                           <Button
-                            testId={`object-node-${key}`}
+                            testId={`object-node-${schema}.${obj.name}`}
                             onClick={() => void props.controller.toggleObject(schema, obj.name)}
                             onMouseDown={(event) => {
                               if (event.button === 2) {
