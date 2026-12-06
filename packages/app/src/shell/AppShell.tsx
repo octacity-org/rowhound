@@ -2,6 +2,7 @@ import { createSignal, For, Show, type Accessor } from "solid-js"
 import {
   Button,
   createSystemAppearance,
+  Popover,
   registerApplicationCommand,
   Text,
   View,
@@ -65,83 +66,81 @@ function InWindowMenuBar(props: {
     >
       <For each={groups}>
         {(group) => (
-          <View style={{ position: "relative" }}>
-            <Button
-              testId={`menu-trigger-${group.menu}`}
-              onClick={() => setOpenMenu((prev) => (prev === group.menu ? null : group.menu))}
-              style={{
-                paddingLeft: 8,
-                paddingRight: 8,
-                paddingTop: 4,
-                paddingBottom: 4,
-                borderRadius: 4,
-                backgroundColor:
-                  openMenu() === group.menu ? props.theme().hoverBg : "transparent",
-              }}
-            >
-              <Text style={{ fontSize: 12, color: props.theme().text }}>{group.menu}</Text>
-            </Button>
-
-            <Show when={openMenu() === group.menu}>
-              <View
-                testId={`menu-dropdown-${group.menu}`}
+          <Popover
+            open={openMenu() === group.menu}
+            onOpenChange={(next) => setOpenMenu(next ? group.menu : null)}
+            side="bottom"
+            align="start"
+            testId={`menu-dropdown-${group.menu}`}
+            trigger={
+              <Button
+                testId={`menu-trigger-${group.menu}`}
                 style={{
-                  position: "absolute",
-                  top: 28,
-                  left: 0,
-                  minWidth: 220,
-                  padding: 4,
-                  borderRadius: 6,
-                  borderWidth: 1,
-                  borderColor: props.theme().border,
-                  backgroundColor: props.theme().menuDropdownBg,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 2,
+                  paddingLeft: 8,
+                  paddingRight: 8,
+                  paddingTop: 4,
+                  paddingBottom: 4,
+                  borderRadius: 4,
+                  backgroundColor:
+                    openMenu() === group.menu ? props.theme().hoverBg : "transparent",
                 }}
               >
-                <For each={group.commands}>
-                  {(cmd) => (
-                    <Button
-                      testId={`menu-item-${cmd.id}`}
-                      onClick={() => {
-                        if (!isCommandEnabled(cmd)) return
-                        setOpenMenu(null)
-                        cmd.run()
-                      }}
-                      style={{
-                        display: "flex",
-                        flexDirection: "row",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        paddingLeft: 8,
-                        paddingRight: 8,
-                        paddingTop: 5,
-                        paddingBottom: 5,
-                        borderRadius: 4,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          color: isCommandEnabled(cmd)
-                            ? props.theme().text
-                            : props.theme().textMuted,
-                        }}
-                      >
-                        {cmd.label}
-                      </Text>
-                      <Show when={cmd.shortcut}>
-                        <Text style={{ fontSize: 11, color: props.theme().textMuted }}>
-                          {formatShortcut(cmd.shortcut!, props.platform)}
-                        </Text>
-                      </Show>
-                    </Button>
-                  )}
-                </For>
-              </View>
-            </Show>
-          </View>
+                <Text style={{ fontSize: 12, color: props.theme().text }}>{group.menu}</Text>
+              </Button>
+            }
+            style={{
+              minWidth: 220,
+              padding: 4,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: props.theme().border,
+              backgroundColor: props.theme().menuDropdownBg,
+              display: "flex",
+              flexDirection: "column",
+              gap: 2,
+            }}
+          >
+            <For each={group.commands}>
+              {(cmd) => (
+                <Button
+                  testId={`menu-item-${cmd.id}`}
+                  onClick={() => {
+                    if (!isCommandEnabled(cmd)) return
+                    setOpenMenu(null)
+                    cmd.run()
+                  }}
+                  style={{
+                    display: "flex",
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    paddingLeft: 8,
+                    paddingRight: 8,
+                    paddingTop: 5,
+                    paddingBottom: 5,
+                    borderRadius: 4,
+                    backgroundColor: "transparent",
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      color: isCommandEnabled(cmd)
+                        ? props.theme().text
+                        : props.theme().textMuted,
+                    }}
+                  >
+                    {cmd.label}
+                  </Text>
+                  <Show when={cmd.shortcut}>
+                    <Text style={{ fontSize: 11, color: props.theme().textMuted }}>
+                      {formatShortcut(cmd.shortcut!, props.platform)}
+                    </Text>
+                  </Show>
+                </Button>
+              )}
+            </For>
+          </Popover>
         )}
       </For>
     </View>
@@ -172,11 +171,7 @@ export function AppShell(props: AppShellProps) {
   )
 
   for (const command of commands) {
-    try {
-      registerApplicationCommand(command)
-    } catch {
-      // Renderer without application command capability (e.g. minimal mock)
-    }
+    registerApplicationCommand(command)
   }
 
   return (
