@@ -1,0 +1,237 @@
+import { exportQueryHandle } from "./export.ts"
+import type { WorkerMessageTarget, WorkerRequest, WorkerResponse } from "./protocol.ts"
+import { createDriverError, toDriverError, type Driver, type QueryHandle, type Session } from "./types.ts"
+
+export function serveDriver(driver: Driver, target: WorkerMessageTarget = globalThis as unknown as WorkerMessageTarget): () => void {
+  let session: Session | null = null
+  let nextQueryId = 1
+  const queries = new Map<number, QueryHandle>()
+  const cancelledQueries = new Set<number>()
+
+  const send = (response: WorkerResponse) => {
+    target.postMessage(response)
+  }
+
+  const handleMessage = async (event: { data: unknown }) => {
+    const request = event.data as WorkerRequest
+    if (!request || typeof request !== "object" || typeof request.id !== "number") {
+      return
+    }
+
+    try {
+      switch (request.type) {
+        case "connect": {
+          if (session) {
+            await session.close()
+            queries.clear()
+          }
+          session = await driver.connect(request.config, request.secrets, {
+            readOnly: request.readOnly,
+          })
+          send({
+            id: request.id,
+            ok: true,
+            result: {
+              type: "connect",
+              supportsCancel: typeof session.cancel === "function",
+              supportsTransaction: typeof session.transaction === "function",
+              extras: session.extras ? Object.keys(session.extras) : [],
+            },
+          })
+          return
+        }
+
+        case "execute": {
+          if (!session) {
+            throw createDriverError("connection-lost", "Session is not connected")
+          }
+          const handle = session.execute(request.sql, request.params)
+          const queryId = nextQueryId++
+          queries.set(queryId, handle)
+          send({
+            id: request.id,
+            ok: true,
+            result: {
+              type: "execute",
+              queryId,
+            },
+          })
+          return
+        }
+
+        case "columns": {
+          const handle = queries.get(request.queryId)
+          if (!handle) {
+            send({ id: request.id, ok: true, result: { type: "columns", columns: [] } })
+            return
+          }
+          const columns = await handle.columns()
+          send({ id: request.id, ok: true, result: { type: "columns", columns } })
+          return
+        }
+
+        case "rowsAffected": {
+          const handle = queries.get(request.queryId)
+          if (!handle) {
+            send({ id: request.id, ok: true, result: { type: "rowsAffected", rowsAffected: null } })
+            return
+          }
+          const rowsAffected = await handle.rowsAffected()
+          send({ id: request.id, ok: true, result: { type: "rowsAffected", rowsAffected } })
+          return
+        }
+
+        case "fetch": {
+          const handle = queries.get(request.queryId)
+          if (!handle) {
+            send({
+              id: request.id,
+              ok: true,
+              result: { type: "fetch", rows: null },
+            })
+            return
+          }
+          const rows = await handle.fetch(request.maxRows)
+          if (rows === null) {
+            queries.delete(request.queryId)
+          }
+          send({
+            id: request.id,
+            ok: true,
+            result: { type: "fetch", rows },
+          })
+          return
+        }
+
+        case "cancel": {
+          if (!session) {
+            throw createDriverError("connection-lost", "Session is not connected")
+          }
+          cancelledQueries.add(request.queryId)
+          const handle = queries.get(request.queryId)
+          if (handle && session.cancel) {
+            await session.cancel(handle)
+          }
+          queries.delete(request.queryId)
+          send({
+            id: request.id,
+            ok: true,
+            result: { type: "cancel" },
+          })
+          return
+        }
+
+        case "introspect": {
+          if (!session) {
+            throw createDriverError("connection-lost", "Session is not connected")
+          }
+          const req = request.request
+          const value =
+            req.op === "schemas"
+              ? await session.introspect.schemas()
+              : req.op === "objects"
+                ? await session.introspect.objects(req.schema)
+                : await session.introspect.describe(req.schema, req.name)
+          send({
+            id: request.id,
+            ok: true,
+            result: { type: "introspect", value },
+          })
+          return
+        }
+
+        case "transaction": {
+          if (!session) {
+            throw createDriverError("connection-lost", "Session is not connected")
+          }
+          const state = session.transaction ? await session.transaction() : null
+          send({
+            id: request.id,
+            ok: true,
+            result: { type: "transaction", state },
+          })
+          return
+        }
+
+        case "extra": {
+          if (!session) {
+            throw createDriverError("connection-lost", "Session is not connected")
+          }
+          const extra = session.extras?.[request.name]
+          if (!extra) {
+            throw createDriverError("other", `Unknown extra: ${request.name}`)
+          }
+          const value = await extra.run(request.sql)
+          send({
+            id: request.id,
+            ok: true,
+            result: { type: "extra", value },
+          })
+          return
+        }
+
+        case "export": {
+          const handle = queries.get(request.queryId)
+          if (!handle) {
+            throw createDriverError("other", `Query handle ${request.queryId} is not open`)
+          }
+          try {
+            const exported = await exportQueryHandle(
+              handle,
+              {
+                format: request.format,
+                destinationPath: request.destinationPath,
+                batchSize: request.batchSize,
+                onProgress: (rowsWritten) => {
+                  send({ id: request.id, event: "export-progress", rowsWritten })
+                },
+              },
+              () => cancelledQueries.has(request.queryId),
+            )
+            send({
+              id: request.id,
+              ok: true,
+              result: {
+                type: "export",
+                rowsWritten: exported.rowsWritten,
+                destinationPath: exported.destinationPath,
+                format: exported.format,
+              },
+            })
+          } finally {
+            queries.delete(request.queryId)
+            cancelledQueries.delete(request.queryId)
+          }
+          return
+        }
+
+        case "close": {
+          queries.clear()
+          cancelledQueries.clear()
+          if (session) {
+            const current = session
+            session = null
+            await current.close()
+          }
+          send({
+            id: request.id,
+            ok: true,
+            result: { type: "close" },
+          })
+          return
+        }
+      }
+    } catch (error) {
+      send({
+        id: request.id,
+        ok: false,
+        error: toDriverError(error),
+      })
+    }
+  }
+
+  target.addEventListener("message", handleMessage)
+  return () => {
+    target.removeEventListener("message", handleMessage)
+  }
+}

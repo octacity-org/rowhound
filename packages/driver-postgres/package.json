@@ -1,5 +1,16 @@
 {
   "name": "@rowhound/driver-postgres",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./worker": "./src/worker.ts"
+  },
+  "dependencies": {
+    "@rowhound/driver-api": "workspace:*",
+    "postgres": "4.2.0"
+  },
+  "scripts": {
+    "test": "bun test"
+  }
 }

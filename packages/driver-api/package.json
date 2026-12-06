@@ -1,5 +1,11 @@
 {
   "name": "@rowhound/driver-api",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test"
+  }
 }

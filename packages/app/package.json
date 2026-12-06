@@ -12,6 +12,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@rowhound/driver-api": "workspace:*",
+    "@rowhound/driver-postgres": "workspace:*",
+    "@rowhound/driver-sqlite": "workspace:*",
     "@solo/solid": "../../vendor/solo-solid-0.5.0.tgz",
     "solid-js": "2.0.0-rc.21"
   },

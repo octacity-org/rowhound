@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Linux tests & driver conformance
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: rowhound
+          POSTGRES_PASSWORD: rowhound_test_password
+          POSTGRES_DB: rowhound_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      pgbouncer:
+        image: edoburu/pgbouncer:v1.23.1-p0
+        env:
+          DB_HOST: postgres
+          DB_PORT: 5432
+          DB_USER: rowhound
+          DB_PASSWORD: rowhound_test_password
+          DB_NAME: rowhound_test
+          POOL_MODE: transaction
+          AUTH_TYPE: scram-sha-256
+        ports:
+          - 6432:5432
+
+      openssh:
+        image: lscr.io/linuxserver/openssh-server:latest
+        env:
+          PUID: 1000
+          PGID: 1000
+          TZ: Etc/UTC
+          USER_NAME: tunnel
+          USER_PASSWORD: tunnel_test_password
+          PASSWORD_ACCESS: "true"
+        ports:
+          - 2222:2222
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Start PostgreSQL with TLS test certificates
+        run: |
+          mkdir -p /tmp/pg-tls
+          openssl req -new -x509 -days 1 -nodes -out /tmp/pg-tls/ca.crt -keyout /tmp/pg-tls/ca.key -subj "/CN=RowhoundTestCA"
+          openssl req -new -nodes -out /tmp/pg-tls/server.csr -keyout /tmp/pg-tls/server.key -subj "/CN=localhost"
+          openssl x509 -req -in /tmp/pg-tls/server.csr -CA /tmp/pg-tls/ca.crt -CAkey /tmp/pg-tls/ca.key -CAcreateserial -out /tmp/pg-tls/server.crt -days 1 -extfile <(printf "subjectAltName=DNS:localhost,IP:127.0.0.1")
+          openssl req -new -nodes -out /tmp/pg-tls/client.csr -keyout /tmp/pg-tls/client.key -subj "/CN=rowhound"
+          openssl x509 -req -in /tmp/pg-tls/client.csr -CA /tmp/pg-tls/ca.crt -CAkey /tmp/pg-tls/ca.key -CAcreateserial -out /tmp/pg-tls/client.crt -days 1
+          chmod 600 /tmp/pg-tls/server.key /tmp/pg-tls/client.key
+          docker run -d --name postgres-tls \
+            -e POSTGRES_USER=rowhound \
+            -e POSTGRES_PASSWORD=rowhound_test_password \
+            -e POSTGRES_DB=rowhound_test \
+            -v /tmp/pg-tls:/certs:ro \
+            -p 5433:5432 \
+            postgres:17 \
+            -c ssl=on \
+            -c ssl_cert_file=/certs/server.crt \
+            -c ssl_key_file=/certs/server.key \
+            -c ssl_ca_file=/certs/ca.crt
+          for i in $(seq 1 20); do
+            docker exec postgres-tls pg_isready -U rowhound && break
+            sleep 1
+          done
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run driver-api tests
+        run: bun run --cwd packages/driver-api test
+
+      - name: Run driver-sqlite tests (including conformance suite)
+        run: bun run --cwd packages/driver-sqlite test
+
+      - name: Run sql-syntax tests (when configured)
+        run: |
+          if grep -q '"test"' packages/sql-syntax/package.json; then
+            bun run --cwd packages/sql-syntax test
+          fi
+
+      - name: Run driver-postgres tests
+        env:
+          ROWHOUND_PG_URL: postgres://rowhound:rowhound_test_password@127.0.0.1:5432/rowhound_test
+          ROWHOUND_PG_TLS_URL: postgres://rowhound:rowhound_test_password@127.0.0.1:5433/rowhound_test?sslmode=verify-full&sslrootcert=/tmp/pg-tls/ca.crt&sslcert=/tmp/pg-tls/client.crt&sslkey=/tmp/pg-tls/client.key
+          ROWHOUND_PGBOUNCER_URL: postgres://rowhound:rowhound_test_password@127.0.0.1:6432/rowhound_test
+        run: bun run --cwd packages/driver-postgres test

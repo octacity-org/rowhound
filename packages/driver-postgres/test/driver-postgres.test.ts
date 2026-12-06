@@ -1,0 +1,445 @@
+import { describe, expect, test } from "bun:test"
+import { runDriverConformance, type ConformanceFixture, type Session } from "@rowhound/driver-api"
+import {
+  buildPostgresOptions,
+  createPgQueryHandle,
+  createPgSession,
+  mapPostgresError,
+  parsePostgresUrl,
+  postgresDriver,
+} from "../src/index.ts"
+
+describe("postgresDriver metadata & dialect", () => {
+  test("declares network, secretFields, connectionFields, and postgres dialect", () => {
+    expect(postgresDriver.id).toBe("postgres")
+    expect(postgresDriver.network).toEqual({ hostField: "host", portField: "port" })
+    expect(postgresDriver.secretFields).toContain("password")
+    expect(postgresDriver.secretFields).toContain("sslkeypassphrase")
+    expect(postgresDriver.dialect.base).toBe("postgres")
+    expect(postgresDriver.dialect.dollarQuotedStrings).toBe(true)
+    expect(postgresDriver.dialect.quoteIdentifier('my "table"')).toBe('"my ""table"""')
+  })
+})
+
+describe("parsePostgresUrl", () => {
+  test("parses postgres:// and postgresql:// URLs with credentials and libpq query params", () => {
+    const parsed = parsePostgresUrl(
+      "postgresql://alice:p%40ss%3Aword@db.example.com:5433/mydb?sslmode=verify-full&sslrootcert=/etc/ca.pem&sslcert=/etc/client.crt&sslkey=/etc/client.key&connect_timeout=15&statement_timeout=30000&application_name=CustomApp",
+    )
+    expect(parsed.config).toMatchObject({
+      host: "db.example.com",
+      port: "5433",
+      user: "alice",
+      database: "mydb",
+      sslmode: "verify-full",
+      sslrootcert: "/etc/ca.pem",
+      sslcert: "/etc/client.crt",
+      sslkey: "/etc/client.key",
+      connectTimeout: "15",
+      statementTimeout: "30000",
+      applicationName: "CustomApp",
+    })
+    expect(parsed.secrets).toEqual({ password: "p@ss:word" })
+  })
+
+  test("parses Unix socket directory from host query parameter", () => {
+    const parsed = parsePostgresUrl("postgres:///mydb?host=/var/run/postgresql&user=postgres")
+    expect(parsed.config.socketDir).toBe("/var/run/postgresql")
+    expect(parsed.config.database).toBe("mydb")
+    expect(parsed.config.user).toBe("postgres")
+  })
+
+  test("rejects non-postgres URL schemes", () => {
+    expect(() => parsePostgresUrl("mysql://localhost/db")).toThrow()
+  })
+})
+
+describe("buildPostgresOptions", () => {
+  test("configures application_name, readOnly, timeouts, keepAlive, and noPreparedStatements", () => {
+    const opts = buildPostgresOptions(
+      {
+        host: "db.internal",
+        port: "5432",
+        database: "app",
+        user: "reader",
+        connectTimeout: "10",
+        keepAlive: "30",
+        statementTimeout: "5000",
+        noPreparedStatements: "true",
+        sslmode: "require",
+      },
+      { password: "secret" },
+      { readOnly: true },
+    )
+
+    expect(opts.host).toBe("db.internal")
+    expect(opts.port).toBe(5432)
+    expect(opts.database).toBe("app")
+    expect(opts.user).toBe("reader")
+    expect(opts.password).toBe("secret")
+    expect(opts.max).toBe(1)
+    expect(opts.prepare).toBe(false)
+    expect(opts.connect_timeout).toBe(10)
+    expect(opts.keep_alive).toBe(30)
+    expect(opts.ssl).toBe("require")
+    expect(opts.connection).toMatchObject({
+      application_name: "Rowhound",
+      default_transaction_read_only: true,
+      statement_timeout: 5000,
+    })
+  })
+
+  test("maps verify-ca to TLS options verifying CA without hostname check", () => {
+    const opts = buildPostgresOptions(
+      { host: "localhost", port: "5432", sslmode: "verify-ca" },
+      {},
+      { readOnly: false },
+    )
+    expect(typeof opts.ssl).toBe("object")
+    const tls = opts.ssl as { rejectUnauthorized?: boolean; checkServerIdentity?: () => undefined }
+    expect(tls.rejectUnauthorized).toBe(true)
+    expect(typeof tls.checkServerIdentity).toBe("function")
+    expect(tls.checkServerIdentity?.()).toBeUndefined()
+  })
+
+  test("uses Unix socket path when socketDir is provided", () => {
+    const opts = buildPostgresOptions(
+      { socketDir: "/var/run/postgresql", database: "app" },
+      {},
+      { readOnly: false },
+    )
+    expect(opts.path).toBe("/var/run/postgresql")
+    expect(opts.host).toBeUndefined()
+  })
+})
+
+describe("mapPostgresError", () => {
+  test("maps PostgreSQL SQLSTATE codes and transport errors to DriverError kinds", () => {
+    expect(mapPostgresError({ code: "28P01", message: "password auth failed" })).toEqual({
+      kind: "auth",
+      message: "password auth failed",
+    })
+    expect(
+      mapPostgresError({ code: "42601", message: "syntax error at or near", position: "12" }),
+    ).toEqual({
+      kind: "syntax",
+      message: "syntax error at or near",
+      position: 12,
+    })
+    expect(mapPostgresError({ code: "57014", message: "canceling statement" })).toEqual({
+      kind: "cancelled",
+      message: "canceling statement",
+    })
+    expect(mapPostgresError({ code: "55P03", message: "could not obtain lock" })).toEqual({
+      kind: "busy",
+      message: "could not obtain lock",
+    })
+    expect(mapPostgresError({ code: "08006", message: "connection failure" })).toEqual({
+      kind: "connection-lost",
+      message: "connection failure",
+    })
+    expect(mapPostgresError({ code: "SELF_SIGNED_CERT_IN_CHAIN", message: "self-signed" })).toEqual(
+      {
+        kind: "tls",
+        message: "self-signed",
+      },
+    )
+  })
+})
+
+describe("createPgQueryHandle concurrency and early cancel", () => {
+  test("memoizes startIfNeeded so concurrent columns(), rowsAffected(), and fetch() send the query only once", async () => {
+    let unsafeCalls = 0
+    const fakeReserved = {
+      unsafe() {
+        unsafeCalls += 1
+        return {
+          values() {
+            return {
+              cancel: async () => {},
+              cursor() {
+                let yielded = false
+                return {
+                  [Symbol.asyncIterator]() {
+                    return {
+                      async next() {
+                        await new Promise((r) => setTimeout(r, 15))
+                        if (yielded) return { done: true, value: undefined }
+                        yielded = true
+                        const batch = [[1]] as unknown[][] & {
+                          columns?: Array<{ name: string; type: number }>
+                          count?: number
+                          state?: { status: string }
+                        }
+                        batch.columns = [{ name: "id", type: 23 }]
+                        batch.count = 1
+                        batch.state = { status: "I" }
+                        return { done: false, value: batch }
+                      },
+                    }
+                  },
+                }
+              },
+            }
+          },
+        }
+      },
+    }
+
+    const handle = createPgQueryHandle(fakeReserved as never, "INSERT INTO t VALUES (1) RETURNING id", [], () => {})
+    const [cols, affected, rows] = await Promise.all([
+      handle.columns(),
+      handle.rowsAffected(),
+      handle.fetch(10),
+    ])
+
+    expect(unsafeCalls).toBe(1)
+    expect(cols).toEqual([{ name: "id", type: "23" }])
+    expect(affected).toBe(1)
+    expect(rows).toEqual([[{ kind: "integer", value: 1 }]])
+  })
+
+  test("early cancel before start prevents the query from running and rejects with cancelled", async () => {
+    let unsafeCalls = 0
+    const fakeReserved = {
+      unsafe() {
+        unsafeCalls += 1
+        throw new Error("should not be called")
+      },
+    }
+
+    const handle = createPgQueryHandle(fakeReserved as never, "DELETE FROM t", [], () => {})
+    await handle._cancel()
+
+    await expect(handle.columns()).rejects.toMatchObject({ kind: "cancelled" })
+    await expect(handle.fetch(10)).rejects.toMatchObject({ kind: "cancelled" })
+    expect(unsafeCalls).toBe(0)
+  })
+
+  test("reads live ReadyForQuery transaction status from postgres@4.2.0 query.connection.status through createPgSession", async () => {
+    const connRef = { status: "I" }
+    const fakeReserved = {
+      unsafe(sqlText: string) {
+        return {
+          values() {
+            const q = {
+              connection: connRef,
+              cancel: async () => {},
+              cursor() {
+                return {
+                  [Symbol.asyncIterator]() {
+                    return {
+                      async next() {
+                        if (sqlText === "BEGIN") {
+                          connRef.status = "T"
+                          return { done: true, value: undefined }
+                        }
+                        if (sqlText === "SELECT 1 / 0") {
+                          connRef.status = "E"
+                          throw { code: "22012", message: "division by zero" }
+                        }
+                        if (sqlText === "SELECT pg_sleep(10)") {
+                          // Server-cancelled statement (57014) inside a transaction aborts it in PostgreSQL
+                          connRef.status = "E"
+                          throw { code: "57014", message: "canceling statement due to user request" }
+                        }
+                        if (sqlText === "ROLLBACK") {
+                          connRef.status = "I"
+                          return { done: true, value: undefined }
+                        }
+                        return { done: true, value: undefined }
+                      },
+                    }
+                  },
+                }
+              },
+            }
+            return q
+          },
+        }
+      },
+    }
+
+    const session = createPgSession(fakeReserved as never, {
+      readOnly: false,
+      close: async () => {},
+    })
+
+    expect(await session.transaction?.()).toBe("idle")
+
+    await session.execute("BEGIN").rowsAffected()
+    expect(await session.transaction?.()).toBe("open")
+
+    await expect(session.execute("SELECT 1 / 0").fetch(1)).rejects.toMatchObject({ kind: "other" })
+    expect(await session.transaction?.()).toBe("failed")
+
+    await session.execute("ROLLBACK").rowsAffected()
+    expect(await session.transaction?.()).toBe("idle")
+
+    // Server-cancelled statement inside an open transaction also reports failed from ReadyForQuery
+    await session.execute("BEGIN").rowsAffected()
+    expect(await session.transaction?.()).toBe("open")
+    await expect(session.execute("SELECT pg_sleep(10)").fetch(1)).rejects.toMatchObject({
+      kind: "cancelled",
+    })
+    expect(await session.transaction?.()).toBe("failed")
+  })
+})
+
+const pgUrl = process.env.ROWHOUND_PG_URL
+if (pgUrl) {
+  const workerUrl = new URL("../src/worker.ts", import.meta.url).href
+  const parsed = parsePostgresUrl(pgUrl)
+  const pgFixture: ConformanceFixture = {
+    async setup() {
+      const schema = `rh_conf_${Math.random().toString(36).slice(2, 10)}`
+      return {
+        config: parsed.config,
+        secrets: parsed.secrets,
+        createWorker: () => new Worker(workerUrl),
+        async cleanup() {
+          const s = await postgresDriver.connect(parsed.config, parsed.secrets, { readOnly: false })
+          try {
+            await s.execute(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).rowsAffected()
+          } finally {
+            await s.close()
+          }
+        },
+      }
+    },
+    sql: {
+      typeCases: [
+        { name: "null", sql: "SELECT NULL", expected: { kind: "null" } },
+        { name: "integer", sql: "SELECT 42::int4", expected: { kind: "integer", value: 42 } },
+        {
+          name: "unsafe-int64",
+          sql: "SELECT 9223372036854775807::int8",
+          expected: { kind: "integer", value: "9223372036854775807" },
+        },
+        { name: "float", sql: "SELECT 3.25::float8", expected: { kind: "float", value: 3.25 } },
+        { name: "text", sql: "SELECT 'rowhound'::text", expected: { kind: "text", value: "rowhound" } },
+        { name: "boolean", sql: "SELECT true", expected: { kind: "boolean", value: true } },
+        {
+          name: "bytes",
+          sql: "SELECT '\\x010203'::bytea",
+          expected: { kind: "bytes", value: new Uint8Array([1, 2, 3]) },
+        },
+      ],
+      stream100k: "SELECT generate_series(1, 100000) AS x",
+      slowQuery: "SELECT pg_sleep(10)",
+      setupIntrospection: [
+        "DROP TABLE IF EXISTS rh_children CASCADE",
+        "DROP TABLE IF EXISTS rh_parents CASCADE",
+        "CREATE TABLE rh_parents (id SERIAL PRIMARY KEY, name TEXT NOT NULL)",
+        "CREATE TABLE rh_children (id SERIAL PRIMARY KEY, parent_id INT NOT NULL REFERENCES rh_parents(id), title TEXT)",
+        "CREATE INDEX idx_rh_children_title ON rh_children(title)",
+        "CREATE OR REPLACE VIEW rh_child_titles AS SELECT id, title FROM rh_children",
+      ],
+      expectedSchema: "public",
+      expectedObjects: [
+        { name: "rh_parents", kind: "table" },
+        { name: "rh_children", kind: "table" },
+        { name: "rh_child_titles", kind: "view" },
+      ],
+      expectedTable: {
+        name: "rh_children",
+        columns: ["id", "parent_id", "title"],
+        indexName: "idx_rh_children_title",
+        foreignKeyColumn: "parent_id",
+      },
+      setupTransactionTable: [
+        "DROP TABLE IF EXISTS rh_tx_test",
+        "CREATE TABLE rh_tx_test (id INT PRIMARY KEY)",
+      ],
+      insertTxRow: (id) => `INSERT INTO rh_tx_test (id) VALUES (${id})`,
+      selectTxCount: "SELECT COUNT(*)::int4 FROM rh_tx_test",
+      beginTransaction: "BEGIN",
+      commitTransaction: "COMMIT",
+      rollbackTransaction: "ROLLBACK",
+      failTransaction: "SELECT 1 / 0",
+    },
+  }
+
+  describe("PostgreSQL live conformance (#13, #16)", () => {
+    test(
+      "passes conformance suite against PostgreSQL",
+      async () => {
+        const results = await runDriverConformance(postgresDriver, pgFixture)
+        expect(results.every((r) => r.passed)).toBe(true)
+      },
+      30000,
+    )
+  })
+
+  describe("PostgreSQL session with an unfinished result", () => {
+    test(
+      "closes the unfinished cursor when the next query starts",
+      async () => {
+        const session = await postgresDriver.connect(parsed.config, parsed.secrets, {
+          readOnly: false,
+        })
+        try {
+          const first = session.execute("SELECT generate_series(1, 10) AS x")
+          expect(await first.fetch(1)).toEqual([[{ kind: "integer", value: 1 }]])
+
+          const second = session.execute("SELECT 42::int4")
+          expect(await second.fetch(1)).toEqual([[{ kind: "integer", value: 42 }]])
+
+          await expect(first.fetch(10)).rejects.toMatchObject({ kind: "cancelled" })
+        } finally {
+          await session.close()
+        }
+      },
+      5000,
+    )
+
+    test(
+      "closes the unfinished cursor before EXPLAIN runs",
+      async () => {
+        const session = await postgresDriver.connect(parsed.config, parsed.secrets, {
+          readOnly: false,
+        })
+        try {
+          const first = session.execute("SELECT generate_series(1, 10) AS x")
+          expect(await first.fetch(1)).toEqual([[{ kind: "integer", value: 1 }]])
+
+          const plan = await session.extras!.explain!.run("SELECT 1")
+          expect(Array.isArray(plan)).toBe(true)
+
+          await expect(first.fetch(10)).rejects.toMatchObject({ kind: "cancelled" })
+        } finally {
+          await session.close()
+        }
+      },
+      5000,
+    )
+
+    const sessionCalls: Array<[string, (s: Session) => Promise<unknown>]> = [
+      ["introspect.schemas", (s) => s.introspect.schemas()],
+      ["introspect.objects", (s) => s.introspect.objects("pg_catalog")],
+      ["introspect.describe", (s) => s.introspect.describe("pg_catalog", "pg_class")],
+      ["reservedKeywords", (s) => s.extras!.reservedKeywords!.run()],
+    ]
+    for (const [name, call] of sessionCalls) {
+      test(
+        `closes the unfinished cursor before ${name} runs`,
+        async () => {
+          const session = await postgresDriver.connect(parsed.config, parsed.secrets, {
+            readOnly: false,
+          })
+          try {
+            const first = session.execute("SELECT generate_series(1, 10) AS x")
+            expect(await first.fetch(1)).toEqual([[{ kind: "integer", value: 1 }]])
+
+            await call(session)
+
+            await expect(first.fetch(10)).rejects.toMatchObject({ kind: "cancelled" })
+          } finally {
+            await session.close()
+          }
+        },
+        5000,
+      )
+    }
+  })
+}

@@ -1,0 +1,480 @@
+import type { ExportOptions, ExportResult } from "./export.ts"
+import type {
+  WorkerLike,
+  WorkerRequest,
+  WorkerRequestPayload,
+  WorkerResponse,
+  WorkerResult,
+} from "./protocol.ts"
+import {
+  createSystemSshTunnel,
+  type SshTunnelConfig,
+  type SshTunnelFactory,
+  type SshTunnelHandle,
+  type SshTunnelSecrets,
+} from "./ssh.ts"
+import {
+  createDriverError,
+  type Column,
+  type DbObject,
+  type DriverError,
+  type Introspector,
+  type ObjectDetail,
+  type Row,
+  type TransactionState,
+} from "./types.ts"
+
+export const DEFAULT_MAX_SESSIONS = 8
+
+export interface DriverConnectionOptions {
+  createWorker: () => WorkerLike
+  config: Record<string, string>
+  secrets: Record<string, string>
+  readOnly?: boolean
+  maxSessions?: number
+  network?: { hostField: string; portField: string }
+  ssh?: {
+    config: SshTunnelConfig
+    secrets: SshTunnelSecrets
+    createTunnel?: SshTunnelFactory
+  }
+  onConnectionLost?: (session: DriverSession, error: DriverError) => void
+}
+
+export interface DriverQueryHandle {
+  columns(): Promise<Column[]>
+  fetch(maxRows: number): Promise<Row[] | null>
+  rowsAffected(): Promise<number | null>
+  export(options: ExportOptions): Promise<ExportResult>
+  cancel(): Promise<void>
+}
+
+interface PendingRequest {
+  resolve: (result: WorkerResult) => void
+  reject: (error: DriverError) => void
+  onProgress?: (rowsWritten: number) => void
+}
+
+export class DriverSession {
+  private worker: WorkerLike | null = null
+  private nextRequestId = 1
+  private readonly pending = new Map<number, PendingRequest>()
+  private supportsCancel = false
+  private closed = false
+  private lost = false
+  private onMessageBound: ((event: { data?: unknown }) => void) | null = null
+  private onErrorBound: ((event: { message?: string; error?: unknown }) => void) | null = null
+
+  readonly introspect: Introspector
+
+  constructor(
+    private readonly options: {
+      createWorker: () => WorkerLike
+      resolveConfig: () => Promise<Record<string, string>>
+      secrets: Record<string, string>
+      readOnly: boolean
+      onClose: () => void
+      onConnectionLost?: (session: DriverSession, error: DriverError) => void
+    },
+  ) {
+    this.introspect = {
+      schemas: async () => {
+        const result = await this.send({
+          type: "introspect",
+          request: { op: "schemas" },
+        })
+        return (result as Extract<WorkerResult, { type: "introspect" }>).value as string[]
+      },
+      objects: async (schema: string) => {
+        const result = await this.send({
+          type: "introspect",
+          request: { op: "objects", schema },
+        })
+        return (result as Extract<WorkerResult, { type: "introspect" }>).value as DbObject[]
+      },
+      describe: async (schema: string, name: string) => {
+        const result = await this.send({
+          type: "introspect",
+          request: { op: "describe", schema, name },
+        })
+        return (result as Extract<WorkerResult, { type: "introspect" }>).value as ObjectDetail
+      },
+    }
+  }
+
+  get isConnected(): boolean {
+    return !this.closed && !this.lost && this.worker !== null
+  }
+
+  async connect(): Promise<void> {
+    if (this.closed) {
+      throw createDriverError("connection-lost", "Session is closed")
+    }
+    this.lost = false
+    const config = await this.options.resolveConfig()
+    const worker = this.options.createWorker()
+    this.worker = worker
+
+    this.onMessageBound = (event) => {
+      const response = event.data as WorkerResponse
+      if (!response || typeof response !== "object" || typeof response.id !== "number") {
+        return
+      }
+      const entry = this.pending.get(response.id)
+      if (!entry) return
+      if ("event" in response) {
+        if (response.event === "export-progress") {
+          entry.onProgress?.(response.rowsWritten)
+        }
+        return
+      }
+      this.pending.delete(response.id)
+      if (response.ok) {
+        entry.resolve(response.result)
+      } else {
+        entry.reject(response.error)
+        if (response.error.kind === "connection-lost") {
+          this.handleWorkerLoss(response.error)
+        }
+      }
+    }
+
+    this.onErrorBound = (event) => {
+      const message =
+        event.message ??
+        (event.error instanceof Error ? event.error.message : "Driver worker terminated unexpectedly")
+      const error = createDriverError("connection-lost", message)
+      this.handleWorkerLoss(error)
+    }
+
+    worker.addEventListener("message", this.onMessageBound)
+    worker.addEventListener("error", this.onErrorBound)
+
+    try {
+      const result = (await this.send({
+        type: "connect",
+        config,
+        secrets: this.options.secrets,
+        readOnly: this.options.readOnly,
+      })) as Extract<WorkerResult, { type: "connect" }>
+
+      this.supportsCancel = result.supportsCancel
+    } catch (error) {
+      this.lost = true
+      this.teardownWorker(createDriverError("connection-lost", "Failed to connect session"))
+      throw error
+    }
+  }
+
+  async execute(sql: string, params?: unknown[]): Promise<DriverQueryHandle> {
+    const result = (await this.send({
+      type: "execute",
+      sql,
+      params,
+    })) as Extract<WorkerResult, { type: "execute" }>
+
+    const { queryId } = result
+    return {
+      columns: async () => {
+        const res = (await this.send({
+          type: "columns",
+          queryId,
+        })) as Extract<WorkerResult, { type: "columns" }>
+        return res.columns
+      },
+      rowsAffected: async () => {
+        const res = (await this.send({
+          type: "rowsAffected",
+          queryId,
+        })) as Extract<WorkerResult, { type: "rowsAffected" }>
+        return res.rowsAffected
+      },
+      fetch: async (maxRows: number) => {
+        const res = (await this.send({
+          type: "fetch",
+          queryId,
+          maxRows,
+        })) as Extract<WorkerResult, { type: "fetch" }>
+        return res.rows
+      },
+      export: async (options: ExportOptions): Promise<ExportResult> => {
+        const res = (await this.send(
+          {
+            type: "export",
+            queryId,
+            format: options.format,
+            destinationPath: options.destinationPath,
+            batchSize: options.batchSize,
+          },
+          options.onProgress,
+        )) as Extract<WorkerResult, { type: "export" }>
+        return {
+          rowsWritten: res.rowsWritten,
+          destinationPath: res.destinationPath,
+          format: res.format,
+        }
+      },
+      cancel: async () => {
+        await this.cancelQuery(queryId)
+      },
+    }
+  }
+
+  async transaction(): Promise<TransactionState | null> {
+    const result = (await this.send({ type: "transaction" })) as Extract<
+      WorkerResult,
+      { type: "transaction" }
+    >
+    return result.state
+  }
+
+  async extra(name: string, sql: string): Promise<unknown> {
+    const result = (await this.send({ type: "extra", name, sql })) as Extract<
+      WorkerResult,
+      { type: "extra" }
+    >
+    return result.value
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return
+    this.closed = true
+    try {
+      if (this.worker && !this.lost) {
+        await this.send({ type: "close" }).catch(() => undefined)
+      }
+    } finally {
+      this.teardownWorker(createDriverError("connection-lost", "Session closed"))
+      this.options.onClose()
+    }
+  }
+
+  markConnectionLost(error: DriverError): void {
+    this.handleWorkerLoss(error)
+  }
+
+  private async cancelQuery(queryId: number): Promise<void> {
+    if (this.closed || this.lost || !this.worker) return
+    if (this.supportsCancel) {
+      await this.send({ type: "cancel", queryId })
+      return
+    }
+    // Driver does not support cooperative cancel: terminate Worker and reconnect.
+    this.teardownWorker(createDriverError("cancelled", "Query cancelled"))
+    await this.connect()
+  }
+
+  private handleWorkerLoss(error: DriverError): void {
+    if (this.lost || this.closed) return
+    this.lost = true
+    this.teardownWorker(error)
+    this.options.onConnectionLost?.(this, error)
+  }
+
+  private teardownWorker(rejectError: DriverError): void {
+    const worker = this.worker
+    this.worker = null
+    if (worker) {
+      if (this.onMessageBound) worker.removeEventListener("message", this.onMessageBound)
+      if (this.onErrorBound) worker.removeEventListener("error", this.onErrorBound)
+      worker.terminate()
+    }
+    this.onMessageBound = null
+    this.onErrorBound = null
+
+    for (const entry of this.pending.values()) {
+      entry.reject(rejectError)
+    }
+    this.pending.clear()
+  }
+
+  private send(
+    payload: WorkerRequestPayload,
+    onProgress?: (rowsWritten: number) => void,
+  ): Promise<WorkerResult> {
+    if (this.closed || this.lost || !this.worker) {
+      return Promise.reject(createDriverError("connection-lost", "Session is not connected"))
+    }
+    const id = this.nextRequestId++
+    const message: WorkerRequest = { ...payload, id }
+    return new Promise<WorkerResult>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, onProgress })
+      this.worker!.postMessage(message)
+    })
+  }
+}
+
+export class DriverConnection {
+  private readonly sessions = new Set<DriverSession>()
+  private pendingSessionOpens = 0
+  private metadataSession: DriverSession | null = null
+  private metadataConnecting: Promise<DriverSession> | null = null
+  private tunnel: SshTunnelHandle | null = null
+  private tunnelStarting: Promise<SshTunnelHandle> | null = null
+  private closed = false
+  readonly maxSessions: number
+
+  constructor(private readonly options: DriverConnectionOptions) {
+    this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS
+  }
+
+  get openSessionCount(): number {
+    return this.sessions.size
+  }
+
+  private async resolveSessionConfig(): Promise<Record<string, string>> {
+    if (!this.options.ssh || !this.options.network) {
+      return this.options.config
+    }
+    const tunnel = await this.ensureTunnel()
+    return {
+      ...this.options.config,
+      [this.options.network.hostField]: tunnel.localHost,
+      [this.options.network.portField]: String(tunnel.localPort),
+    }
+  }
+
+  private async ensureTunnel(): Promise<SshTunnelHandle> {
+    if (this.tunnel) return this.tunnel
+    if (this.tunnelStarting) return this.tunnelStarting
+
+    const ssh = this.options.ssh!
+    const network = this.options.network!
+    const remoteHost = this.options.config[network.hostField] || "localhost"
+    const remotePort = Number(this.options.config[network.portField] || "5432")
+    const factory = ssh.createTunnel ?? createSystemSshTunnel
+
+    const startPromise = factory({
+      config: ssh.config,
+      secrets: ssh.secrets,
+      remoteHost,
+      remotePort: Number.isFinite(remotePort) && remotePort > 0 ? remotePort : 5432,
+      onDrop: (reason) => {
+        this.handleTunnelDrop(reason)
+      },
+    })
+
+    this.tunnelStarting = startPromise
+    try {
+      const handle = await startPromise
+      if (this.closed) {
+        await handle.close()
+        throw createDriverError("connection-lost", "Connection is closed")
+      }
+      this.tunnel = handle
+      return handle
+    } finally {
+      this.tunnelStarting = null
+    }
+  }
+
+  private handleTunnelDrop(reason: string): void {
+    const dropped = this.tunnel
+    this.tunnel = null
+    void dropped?.close().catch(() => undefined)
+    const error = createDriverError("connection-lost", `SSH tunnel dropped: ${reason}`)
+    for (const session of this.sessions) {
+      session.markConnectionLost(error)
+    }
+    if (this.metadataSession) {
+      this.metadataSession.markConnectionLost(error)
+      this.metadataSession = null
+    }
+  }
+
+  async openSession(): Promise<DriverSession> {
+    if (this.closed) {
+      throw createDriverError("connection-lost", "Connection is closed")
+    }
+    if (this.sessions.size + this.pendingSessionOpens >= this.maxSessions) {
+      throw createDriverError(
+        "busy",
+        `Maximum open sessions (${this.maxSessions}) reached for this connection`,
+      )
+    }
+
+    this.pendingSessionOpens += 1
+    const session = new DriverSession({
+      createWorker: this.options.createWorker,
+      resolveConfig: () => this.resolveSessionConfig(),
+      secrets: this.options.secrets,
+      readOnly: this.options.readOnly ?? false,
+      onClose: () => {
+        this.sessions.delete(session)
+      },
+      onConnectionLost: this.options.onConnectionLost,
+    })
+
+    try {
+      await session.connect()
+      if (this.closed) {
+        await session.close()
+        throw createDriverError("connection-lost", "Connection is closed")
+      }
+      this.sessions.add(session)
+      return session
+    } catch (error) {
+      this.sessions.delete(session)
+      throw error
+    } finally {
+      this.pendingSessionOpens -= 1
+    }
+  }
+
+  async metadata(): Promise<DriverSession> {
+    if (this.closed) {
+      throw createDriverError("connection-lost", "Connection is closed")
+    }
+    if (this.metadataSession?.isConnected) {
+      return this.metadataSession
+    }
+    if (this.metadataConnecting) {
+      return this.metadataConnecting
+    }
+
+    const connectPromise = (async () => {
+      const session = new DriverSession({
+        createWorker: this.options.createWorker,
+        resolveConfig: () => this.resolveSessionConfig(),
+        secrets: this.options.secrets,
+        readOnly: true,
+        onClose: () => {
+          if (this.metadataSession === session) {
+            this.metadataSession = null
+          }
+        },
+        onConnectionLost: this.options.onConnectionLost,
+      })
+      await session.connect()
+      if (this.closed) {
+        await session.close()
+        throw createDriverError("connection-lost", "Connection is closed")
+      }
+      this.metadataSession = session
+      return session
+    })()
+
+    this.metadataConnecting = connectPromise
+    try {
+      return await connectPromise
+    } finally {
+      this.metadataConnecting = null
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return
+    this.closed = true
+    const toClose: DriverSession[] = [...this.sessions]
+    if (this.metadataSession) {
+      toClose.push(this.metadataSession)
+      this.metadataSession = null
+    }
+    await Promise.all(toClose.map((session) => session.close()))
+    if (this.tunnel) {
+      const t = this.tunnel
+      this.tunnel = null
+      await t.close()
+    }
+  }
+}
