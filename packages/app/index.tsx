@@ -1,6 +1,7 @@
-import { render, View } from "@solo/solid"
+import { render } from "@solo/solid"
+import { AppShell } from "./src/shell/AppShell"
 
-render(() => <View style={{ width: "100%", height: "100%" }} />, {
+render(() => <AppShell />, {
   appId: "org.octacity.rowhound",
   title: "Rowhound",
   width: 1200,
