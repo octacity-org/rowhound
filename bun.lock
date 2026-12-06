@@ -37,6 +37,17 @@
     },
     "packages/driver-zova": {
       "name": "@rowhound/driver-zova",
+      "dependencies": {
+        "@rowhound/driver-api": "workspace:*",
+        "zova-js": "1.6.0",
+      },
+      "optionalDependencies": {
+        "zova-db-darwin-arm64": "1.6.0",
+        "zova-db-darwin-x64": "1.6.0",
+        "zova-db-linux-arm64-gnu": "1.6.0",
+        "zova-db-linux-x64-gnu": "1.6.0",
+        "zova-db-windows-x64": "1.6.0",
+      },
     },
     "packages/sql-syntax": {
       "name": "@rowhound/sql-syntax",
@@ -379,6 +390,18 @@
     "why-is-node-running": ["why-is-node-running@2.3.0", "", { "dependencies": { "siginfo": "^2.0.0", "stackback": "0.0.2" }, "bin": { "why-is-node-running": "cli.js" } }, "sha512-hUrmaWBdVDcxvYqnyh09zunKzROWjbZTiNy8dBEjkS7ehEDQibXJ7XvlmtbwuTclUiIyN+CyXQD4Vmko8fNm8w=="],
 
     "yallist": ["yallist@3.1.1", "", {}, "sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g=="],
+
+    "zova-db-darwin-arm64": ["zova-db-darwin-arm64@1.6.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-xuKTxNjGe2yoBGFL+iBUouZH7AkU5oFmvFmCFuOOKC+gauxQihB0khUStk7BJhbbGP8MYjaI1DqDAyPK7js4HQ=="],
+
+    "zova-db-darwin-x64": ["zova-db-darwin-x64@1.6.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-Og5IdG2vEOs5giV1YQimTuVWdDHoHZcklOl7jx3X/VNoDqSDwvyruu2IH01PHSA+qzjtZiF6zH7J7ZAYM+SdDg=="],
+
+    "zova-db-linux-arm64-gnu": ["zova-db-linux-arm64-gnu@1.6.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-hCxDoJ5wiaGKMEw02x5x29Cw+N3V6XRfIGoAMYiEwcLqB0i10k5yNFSB8FQclXCx2oaDu5Bj/asU6HUPqa8Dug=="],
+
+    "zova-db-linux-x64-gnu": ["zova-db-linux-x64-gnu@1.6.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-zse+7goWnHijwJqiajJczbGELOleAZj43t02Hew9kntzCkMtCfFbXPyQyVWIlcAlrX+LE/oYc7J8I+FmMJ/OVA=="],
+
+    "zova-db-windows-x64": ["zova-db-windows-x64@1.6.0", "", { "os": "win32", "cpu": "x64" }, "sha512-EMxt+AEAZVLqp2e6fTEl5+k39xyfD5svfH4g1AYAG+r8ZKibSB0UdpFhV1tg9N4hpvV9mAplSSvm6s9ggW6nwg=="],
+
+    "zova-js": ["zova-js@1.6.0", "", { "optionalDependencies": { "zova-db-darwin-arm64": "1.6.0", "zova-db-darwin-x64": "1.6.0", "zova-db-linux-arm64-gnu": "1.6.0", "zova-db-linux-x64-gnu": "1.6.0", "zova-db-windows-x64": "1.6.0" } }, "sha512-myPofWEOpPJqnoKO5blExuol9H5dNasL2IP9DeA0+HuzCj3OQKy0F4BCCdJCUrDu5gkYNSemk2bgo7HkJI+rjw=="],
 
     "@babel/helper-module-transforms/@babel/helper-module-imports": ["@babel/helper-module-imports@7.29.17", "", { "dependencies": { "@babel/traverse": "^7.29.17", "@babel/types": "^7.29.17" } }, "sha512-bLxkfvUEHeWShbadKTm7EfDCkosXZh6PjWEa9bYiCuob24c0nm388ara2Hz6KisGaXe+XCsi6VyfJNSJjeUUwg=="],
   }
