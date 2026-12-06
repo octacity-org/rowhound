@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { runDriverConformance, type ConformanceFixture } from "@rowhound/driver-api"
+import { runDriverConformance, type ConformanceFixture, type Session } from "@rowhound/driver-api"
 import {
   buildPostgresOptions,
   createPgQueryHandle,
@@ -369,5 +369,77 @@ if (pgUrl) {
       },
       30000,
     )
+  })
+
+  describe("PostgreSQL session with an unfinished result", () => {
+    test(
+      "closes the unfinished cursor when the next query starts",
+      async () => {
+        const session = await postgresDriver.connect(parsed.config, parsed.secrets, {
+          readOnly: false,
+        })
+        try {
+          const first = session.execute("SELECT generate_series(1, 10) AS x")
+          expect(await first.fetch(1)).toEqual([[{ kind: "integer", value: 1 }]])
+
+          const second = session.execute("SELECT 42::int4")
+          expect(await second.fetch(1)).toEqual([[{ kind: "integer", value: 42 }]])
+
+          await expect(first.fetch(10)).rejects.toMatchObject({ kind: "cancelled" })
+        } finally {
+          await session.close()
+        }
+      },
+      5000,
+    )
+
+    test(
+      "closes the unfinished cursor before EXPLAIN runs",
+      async () => {
+        const session = await postgresDriver.connect(parsed.config, parsed.secrets, {
+          readOnly: false,
+        })
+        try {
+          const first = session.execute("SELECT generate_series(1, 10) AS x")
+          expect(await first.fetch(1)).toEqual([[{ kind: "integer", value: 1 }]])
+
+          const plan = await session.extras!.explain!.run("SELECT 1")
+          expect(Array.isArray(plan)).toBe(true)
+
+          await expect(first.fetch(10)).rejects.toMatchObject({ kind: "cancelled" })
+        } finally {
+          await session.close()
+        }
+      },
+      5000,
+    )
+
+    const sessionCalls: Array<[string, (s: Session) => Promise<unknown>]> = [
+      ["introspect.schemas", (s) => s.introspect.schemas()],
+      ["introspect.objects", (s) => s.introspect.objects("pg_catalog")],
+      ["introspect.describe", (s) => s.introspect.describe("pg_catalog", "pg_class")],
+      ["reservedKeywords", (s) => s.extras!.reservedKeywords!.run()],
+    ]
+    for (const [name, call] of sessionCalls) {
+      test(
+        `closes the unfinished cursor before ${name} runs`,
+        async () => {
+          const session = await postgresDriver.connect(parsed.config, parsed.secrets, {
+            readOnly: false,
+          })
+          try {
+            const first = session.execute("SELECT generate_series(1, 10) AS x")
+            expect(await first.fetch(1)).toEqual([[{ kind: "integer", value: 1 }]])
+
+            await call(session)
+
+            await expect(first.fetch(10)).rejects.toMatchObject({ kind: "cancelled" })
+          } finally {
+            await session.close()
+          }
+        },
+        5000,
+      )
+    }
   })
 }
