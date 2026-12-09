@@ -1,0 +1,20 @@
+# Containers for spike #5. Only the bastion is reachable from the host (port 2222). Behind it, on the inner network:
+# a second SSH server for ProxyJump, and Postgres, which no host port reaches.
+name: rowhound-spike5
+services:
+  bastion:
+    build: .
+    ports: ["2222:22"]
+    networks: [edge, inner]
+  inner:
+    build: .
+    networks: [inner]
+  pg:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres-pass
+    networks: [inner]
+networks:
+  edge:
+  inner:
+    internal: true

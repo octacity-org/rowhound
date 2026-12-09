@@ -1,0 +1,358 @@
+{
+  "platform": "win32-x64",
+  "bun": "1.4.5",
+  "results": [
+    {
+      "group": "sslmode",
+      "check": "disable, TLS server",
+      "expected": "plain connection",
+      "outcome": "connected as scramuser, tls=false",
+      "as_expected": true,
+      "ms": 36
+    },
+    {
+      "group": "sslmode",
+      "check": "allow, TLS server",
+      "expected": "connects",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 42
+    },
+    {
+      "group": "sslmode",
+      "check": "prefer, TLS server",
+      "expected": "encrypted",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 11
+    },
+    {
+      "group": "sslmode",
+      "check": "require, TLS server",
+      "expected": "encrypted",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 10
+    },
+    {
+      "group": "sslmode",
+      "check": "verify-ca, right CA",
+      "expected": "encrypted",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 10
+    },
+    {
+      "group": "sslmode",
+      "check": "verify-ca, right CA, host name not in the certificate",
+      "expected": "encrypted",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 11
+    },
+    {
+      "group": "sslmode",
+      "check": "verify-ca, wrong CA",
+      "expected": "fails",
+      "outcome": "SELF_SIGNED_CERT_IN_CHAIN: self signed certificate in certificate chain",
+      "as_expected": true,
+      "ms": 7
+    },
+    {
+      "group": "sslmode",
+      "check": "verify-full, right CA and host name",
+      "expected": "encrypted",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 11
+    },
+    {
+      "group": "sslmode",
+      "check": "verify-full, right CA, host name not in the certificate",
+      "expected": "fails",
+      "outcome": "ERR_TLS_CERT_ALTNAME_INVALID: Hostname/IP does not match certificate's altnames: IP: 127.0.0.1 is not in the cert's list: ",
+      "as_expected": true,
+      "ms": 7
+    },
+    {
+      "group": "sslmode",
+      "check": "verify-full, wrong CA",
+      "expected": "fails",
+      "outcome": "SELF_SIGNED_CERT_IN_CHAIN: self signed certificate in certificate chain",
+      "as_expected": true,
+      "ms": 6
+    },
+    {
+      "group": "sslmode",
+      "check": "URL sslmode=verify-ca&sslrootcert",
+      "expected": "encrypted",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 15
+    },
+    {
+      "group": "sslmode",
+      "check": "URL sslmode=verify-full&sslrootcert",
+      "expected": "encrypted",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 9
+    },
+    {
+      "group": "sslmode",
+      "check": "URL sslmode=verify-full, host name not in the certificate",
+      "expected": "fails",
+      "outcome": "ERR_TLS_CERT_ALTNAME_INVALID: Hostname/IP does not match certificate's altnames: IP: 127.0.0.1 is not in the cert's list: ",
+      "as_expected": true,
+      "ms": 6
+    },
+    {
+      "group": "sslmode",
+      "check": "disable, server without TLS",
+      "expected": "plain connection",
+      "outcome": "connected as scramuser, tls=false",
+      "as_expected": true,
+      "ms": 9
+    },
+    {
+      "group": "sslmode",
+      "check": "allow, server without TLS",
+      "expected": "plain connection",
+      "outcome": "connected as scramuser, tls=false",
+      "as_expected": true,
+      "ms": 6
+    },
+    {
+      "group": "sslmode",
+      "check": "prefer, server without TLS",
+      "expected": "plain connection",
+      "outcome": "connected as scramuser, tls=false",
+      "as_expected": true,
+      "ms": 6
+    },
+    {
+      "group": "sslmode",
+      "check": "require, server without TLS",
+      "expected": "fails",
+      "outcome": "SSL_NOT_SUPPORTED: SSL_NOT_SUPPORTED: The server does not support SSL connections",
+      "as_expected": true,
+      "ms": 3
+    },
+    {
+      "group": "sslmode",
+      "check": "verify-full, server without TLS",
+      "expected": "fails",
+      "outcome": "SSL_NOT_SUPPORTED: SSL_NOT_SUPPORTED: The server does not support SSL connections",
+      "as_expected": true,
+      "ms": 3
+    },
+    {
+      "group": "certificates",
+      "check": "custom CA file (verify-full)",
+      "expected": "encrypted",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 9
+    },
+    {
+      "group": "certificates",
+      "check": "client certificate, encrypted key with passphrase (cert login)",
+      "expected": "connects",
+      "outcome": "connected as certuser, tls=true",
+      "as_expected": true,
+      "ms": 11
+    },
+    {
+      "group": "certificates",
+      "check": "client certificate, encrypted key, wrong passphrase",
+      "expected": "fails",
+      "outcome": "ERR_OSSL_BAD_DECRYPT: error:1e000065:Cipher functions:OPENSSL_internal:BAD_DECRYPT",
+      "as_expected": true,
+      "ms": 5
+    },
+    {
+      "group": "certificates",
+      "check": "cert login without a client certificate",
+      "expected": "fails",
+      "outcome": "28000: connection requires a valid client certificate",
+      "as_expected": true,
+      "ms": 8
+    },
+    {
+      "group": "unix socket",
+      "check": "socket directory",
+      "expected": "connects",
+      "outcome": "not run on this platform",
+      "as_expected": null,
+      "ms": 0
+    },
+    {
+      "group": "login",
+      "check": "SCRAM-SHA-256 with channel binding required (SCRAM-SHA-256-PLUS over TLS)",
+      "expected": "connects",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 9
+    },
+    {
+      "group": "login",
+      "check": "SCRAM-SHA-256 with channel binding disabled, over TLS",
+      "expected": "connects",
+      "outcome": "connected as scramuser, tls=true",
+      "as_expected": true,
+      "ms": 9
+    },
+    {
+      "group": "login",
+      "check": "SCRAM-SHA-256 without TLS",
+      "expected": "connects",
+      "outcome": "connected as scramuser, tls=false",
+      "as_expected": true,
+      "ms": 7
+    },
+    {
+      "group": "login",
+      "check": "channel binding required without TLS",
+      "expected": "fails",
+      "outcome": "CHANNEL_BINDING_REQUIRED: CHANNEL_BINDING_REQUIRED: channel_binding is require, but the server did not offer it",
+      "as_expected": true,
+      "ms": 4
+    },
+    {
+      "group": "login",
+      "check": "md5",
+      "expected": "connects",
+      "outcome": "connected as md5user, tls=true",
+      "as_expected": true,
+      "ms": 10
+    },
+    {
+      "group": "login",
+      "check": "md5 with channel binding required",
+      "expected": "fails",
+      "outcome": "CHANNEL_BINDING_REQUIRED: CHANNEL_BINDING_REQUIRED: channel_binding is require, but the server asked for an MD5 password",
+      "as_expected": true,
+      "ms": 7
+    },
+    {
+      "group": "login",
+      "check": "wrong password",
+      "expected": "fails",
+      "outcome": "28P01: password authentication failed for user \"scramuser\"",
+      "as_expected": true,
+      "ms": 8
+    },
+    {
+      "group": "pgbouncer",
+      "check": "transaction mode, prepare: false",
+      "expected": "connects",
+      "outcome": "400 parameterised queries on 8 connections: all ok; 40 transactions of 5 queries: all ok",
+      "as_expected": true,
+      "ms": 95
+    },
+    {
+      "group": "pgbouncer",
+      "check": "transaction mode, prepare: true (the default)",
+      "expected": "fails inside transactions",
+      "outcome": "error: 400 parameterised queries on 8 connections: all ok; 19 of 40 transactions failed (first: 42P05: prepared statement \"0edobi0d2\" already exists)",
+      "as_expected": true,
+      "ms": 59
+    },
+    {
+      "group": "transaction status",
+      "check": "public API: result.state.status",
+      "expected": "I, T, E, E, I",
+      "outcome": "-, -, -, -, -",
+      "as_expected": false,
+      "ms": 12
+    },
+    {
+      "group": "transaction status",
+      "check": "undocumented: query.connection.status (internal field)",
+      "expected": "I, T, E, E, I",
+      "outcome": "I, T, E, E, I",
+      "as_expected": true,
+      "ms": 10
+    },
+    {
+      "group": "lost connection",
+      "check": "backend killed while idle, then a query",
+      "expected": "fails with a connection error",
+      "outcome": "CONNECTION_CLOSED: write CONNECTION_CLOSED localhost:55432 (cause 57P01)",
+      "as_expected": true,
+      "ms": 219
+    },
+    {
+      "group": "lost connection",
+      "check": "backend killed during a query",
+      "expected": "fails with a connection error",
+      "outcome": "57P01: terminating connection due to administrator command",
+      "as_expected": true,
+      "ms": 311
+    },
+    {
+      "group": "lost connection",
+      "check": "the pool reconnects after a killed backend",
+      "expected": "connects",
+      "outcome": "killed pid 104; first query after the kill: ok, pid 105; second: ok, pid 105",
+      "as_expected": true,
+      "ms": 218
+    },
+    {
+      "group": "lost connection",
+      "check": "server frozen during a query (docker pause), query_timeout 3 s, cancel_timeout 2 s",
+      "expected": "fails with a timeout",
+      "outcome": "QUERY_TIMEOUT: QUERY_TIMEOUT: The query did not finish within query_timeout (3 seconds) (cause CANCEL_UNANSWERED)",
+      "as_expected": true,
+      "ms": 5709
+    },
+    {
+      "group": "lost connection",
+      "check": "server frozen, no query_timeout, keep_alive 5 s",
+      "expected": "see outcome (stops after 20 s)",
+      "outcome": "still waiting after 20 s",
+      "as_expected": true,
+      "ms": 20764
+    },
+    {
+      "group": "lost connection",
+      "check": "server frozen during a cursor, query_timeout 3 s, cancel_timeout 2 s",
+      "expected": "see outcome (stops after 20 s)",
+      "outcome": "still waiting after 20 s; 0 more batches before it",
+      "as_expected": true,
+      "ms": 21155
+    },
+    {
+      "group": "lost connection",
+      "check": "server frozen during a cursor, no query_timeout, keep_alive 5 s",
+      "expected": "see outcome (stops after 20 s)",
+      "outcome": "still waiting after 20 s; 0 more batches before it",
+      "as_expected": true,
+      "ms": 21145
+    },
+    {
+      "group": "streaming and cancel",
+      "check": "1 000 000 rows through .cursor(10 000)",
+      "expected": "all rows, bounded memory",
+      "outcome": "1000000 rows in 100 batches, peak RSS 83 MB",
+      "as_expected": true,
+      "ms": 804
+    },
+    {
+      "group": "streaming and cancel",
+      "check": "cancel a long query (pg_sleep(30)) after 300 ms",
+      "expected": "fails with 57014 quickly",
+      "outcome": "57014: canceling statement due to user request",
+      "as_expected": true,
+      "ms": 312
+    },
+    {
+      "group": "streaming and cancel",
+      "check": "cancel a cursor mid-stream with an AbortSignal",
+      "expected": "fails with 57014, connection still usable",
+      "outcome": "57014: 57014: canceling statement due to user request after 50000 rows; next query ok",
+      "as_expected": true,
+      "ms": 83
+    }
+  ]
+}
