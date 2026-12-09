@@ -1,31 +1,34 @@
 import { basename, extname } from "node:path"
 import { selectFiles, type SelectFilesOptions } from "@solo/solid"
-import type { Driver, DriverError } from "@rowhound/driver-api"
-import type { SavedConnection, SshConnectionSettings } from "./store.ts"
+import {
+  createSystemSshTunnel,
+  DriverConnection,
+  type Driver,
+  type DriverError,
+  type SshTunnelFactory,
+  type WorkerLike,
+} from "@rowhound/driver-api"
+import { extractSshTunnelSecrets, type SavedConnection, type SavedSshConfig } from "./store.ts"
 
 export type ConnectionTestStep = "SSH" | "TCP or socket" | "TLS" | "authentication"
 
 export type ConnectionTestResult =
   | { ok: true; durationMs: number }
-  | { ok: false; step: ConnectionTestStep; message: string; durationMs: number }
-
-export interface ActiveSshTunnel {
-  localHost: string
-  localPort: number
-  close(): Promise<void>
-}
+  | { ok: false; step?: ConnectionTestStep; message: string; durationMs: number }
 
 export interface TestConnectionInput {
   driver: Driver
   config: Record<string, string>
   secrets: Record<string, string>
-  ssh?: SshConnectionSettings
-  openSshTunnel?: (params: {
-    ssh: SshConnectionSettings
-    remoteHost: string
-    remotePort: number
-    secrets: Record<string, string>
-  }) => Promise<ActiveSshTunnel>
+  ssh?: SavedSshConfig
+  /**
+   * Worker factory for testing through the real `DriverConnection` Worker path.
+   * When omitted, falls back to calling `driver.connect` directly (still using
+   * `createSystemSshTunnel` when SSH is enabled).
+   */
+  createWorker?: () => WorkerLike
+  /** Override SSH tunnel factory (defaults to `@rowhound/driver-api`'s `createSystemSshTunnel`). */
+  createSshTunnel?: SshTunnelFactory
 }
 
 function extractMessage(error: unknown): string {
@@ -43,48 +46,91 @@ function extractKind(error: unknown): DriverError["kind"] | null {
   return null
 }
 
-export function classifyConnectionError(error: unknown, inSshPhase: boolean): ConnectionTestStep {
+const TLS_ERROR_RE = /tls|ssl|certificate|handshake|x509|self[- ]signed/i
+const AUTH_ERROR_RE = /password|auth|28p01|28000|permission denied|invalid credentials/i
+const SSH_ERROR_RE = /\bssh\b|host key|port forwarding|known_hosts|passphrase|tunnel/i
+const NETWORK_ERROR_RE =
+  /econnrefused|enotfound|etimedout|ehostunreach|econnreset|enoent|eai_again|socket|connection refused|timed out|unreachable|could not connect/i
+
+export function classifyConnectionError(
+  error: unknown,
+  inSshPhase: boolean,
+): ConnectionTestStep | undefined {
   if (inSshPhase) {
     return "SSH"
   }
-  const kind = extractKind(error)
-  if (kind === "auth") return "authentication"
-  if (kind === "tls") return "TLS"
-
   const msg = extractMessage(error)
-  if (/tls|ssl|certificate|handshake|x509|self[- ]signed/i.test(msg)) {
-    return "TLS"
+  if (SSH_ERROR_RE.test(msg)) {
+    return "SSH"
   }
-  if (/password|auth|28p01|28000|permission denied|invalid credentials/i.test(msg)) {
-    return "authentication"
-  }
-  return "TCP or socket"
+
+  const kind = extractKind(error)
+  if (kind === "auth" || AUTH_ERROR_RE.test(msg)) return "authentication"
+  if (kind === "tls" || TLS_ERROR_RE.test(msg)) return "TLS"
+  if (kind === "connection-lost" || NETWORK_ERROR_RE.test(msg)) return "TCP or socket"
+
+  // Post-login or other driver errors (e.g. PostgreSQL 3D000 nonexistent database)
+  // should surface their own message without blaming a network/auth step.
+  return undefined
 }
 
 export async function testConnection(input: TestConnectionInput): Promise<ConnectionTestResult> {
   const started = performance.now()
-  let tunnel: ActiveSshTunnel | null = null
+  const useSsh = Boolean(input.driver.network && input.ssh?.enabled)
+  const sshTunnelFactory = input.createSshTunnel ?? createSystemSshTunnel
+
+  if (input.createWorker) {
+    const conn = new DriverConnection({
+      createWorker: input.createWorker,
+      config: input.config,
+      secrets: input.secrets,
+      readOnly: true,
+      network: input.driver.network,
+      ...(useSsh && input.ssh
+        ? {
+            ssh: {
+              config: input.ssh,
+              secrets: extractSshTunnelSecrets(input.secrets),
+              createTunnel: sshTunnelFactory,
+            },
+          }
+        : {}),
+    })
+    try {
+      await conn.openSession()
+      return { ok: true, durationMs: performance.now() - started }
+    } catch (error) {
+      return {
+        ok: false,
+        step: classifyConnectionError(error, false),
+        message: extractMessage(error),
+        durationMs: performance.now() - started,
+      }
+    } finally {
+      try {
+        await conn.close()
+      } catch {
+        // ignore close error after test
+      }
+    }
+  }
+
+  // Fallback path when no Worker factory is provided
+  let tunnel: Awaited<ReturnType<SshTunnelFactory>> | null = null
   let effectiveConfig = { ...input.config }
 
   try {
-    if (input.driver.network && input.ssh?.enabled) {
-      if (!input.openSshTunnel) {
-        return {
-          ok: false,
-          step: "SSH",
-          message: "SSH tunnel provider is not configured",
-          durationMs: performance.now() - started,
-        }
-      }
+    if (useSsh && input.driver.network && input.ssh) {
       const { hostField, portField } = input.driver.network
       const remoteHost = input.config[hostField]?.trim() || "127.0.0.1"
       const remotePort = Number(input.config[portField]) || 5432
       try {
-        tunnel = await input.openSshTunnel({
-          ssh: input.ssh,
+        tunnel = await sshTunnelFactory({
+          config: input.ssh,
+          secrets: extractSshTunnelSecrets(input.secrets),
           remoteHost,
           remotePort,
-          secrets: input.secrets,
+          onDrop: () => {},
         })
       } catch (error) {
         return {

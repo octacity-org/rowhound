@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createDriverError, type Driver } from "@rowhound/driver-api"
@@ -8,6 +8,7 @@ import { sqliteDriver } from "@rowhound/driver-sqlite"
 import {
   CONNECTIONS_SCHEMA_VERSION,
   createConnectionStore,
+  extractSshTunnelSecrets,
   secretUrl,
   type CredentialVault,
   type SavedConnection,
@@ -23,6 +24,7 @@ import {
   validateConnectionForm,
 } from "../src/connections/form.ts"
 
+const sqliteWorkerUrl = new URL("../../driver-sqlite/src/worker.ts", import.meta.url).href
 const tempDirs: string[] = []
 
 function makeTempDir(): string {
@@ -53,10 +55,17 @@ function createMemoryVault(): {
   }
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+        break
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 30))
+      }
+    }
   }
 })
 
@@ -80,7 +89,7 @@ describe("Connection manager (#19)", () => {
     expect(errors.length).toBeGreaterThanOrEqual(2)
   })
 
-  test("persists connections.json with version, strips secrets from disk, and stores secrets in vault", async () => {
+  test("persists connections.json atomically with SshTunnelConfig shape, strips secrets from disk, and stores secrets in vault", async () => {
     const dir = makeTempDir()
     const { vault, entries } = createMemoryVault()
     const store = createConnectionStore({ configDir: dir, vault })
@@ -100,7 +109,8 @@ describe("Connection manager (#19)", () => {
         enabled: true,
         host: "bastion.example.com",
         port: 22,
-        username: "ops",
+        user: "ops",
+        identityFile: "~/.ssh/id_ed25519",
       },
       colour: "red",
       label: "PROD",
@@ -110,12 +120,14 @@ describe("Connection manager (#19)", () => {
 
     await store.saveConnection(
       conn,
-      { password: "db-secret-value", sshPassphrase: "key-passphrase" },
+      { password: "db-secret-value", sshPassphrase: "key-passphrase", sshPassword: "ssh-pw" },
       postgresDriver.secretFields ?? [],
     )
 
+    // Atomic write leaves no stray .tmp files behind
+    expect(readdirSync(dir)).toEqual(["connections.json"])
+
     const diskPath = join(dir, "connections.json")
-    expect(existsSync(diskPath)).toBe(true)
     const raw = JSON.parse(readFileSync(diskPath, "utf8")) as {
       version: number
       connections: SavedConnection[]
@@ -123,6 +135,8 @@ describe("Connection manager (#19)", () => {
     expect(raw.version).toBe(CONNECTIONS_SCHEMA_VERSION)
     expect(raw.connections).toHaveLength(1)
     expect(raw.connections[0]?.config.password).toBeUndefined()
+    expect(raw.connections[0]?.ssh?.user).toBe("ops")
+    expect(raw.connections[0]?.ssh?.identityFile).toBe("~/.ssh/id_ed25519")
     expect(raw.connections[0]?.colour).toBe("red")
     expect(raw.connections[0]?.label).toBe("PROD")
     expect(raw.connections[0]?.readOnly).toBe(true)
@@ -131,10 +145,14 @@ describe("Connection manager (#19)", () => {
     expect(entries.get(secretUrl("prod-pg", "password"))?.secret).toBe("db-secret-value")
     expect(entries.get(secretUrl("prod-pg", "sshPassphrase"))?.secret).toBe("key-passphrase")
 
-    const loadedSecrets = await store.loadSecrets("prod-pg", ["password", "sshPassphrase"])
-    expect(loadedSecrets).toEqual({
-      password: "db-secret-value",
-      sshPassphrase: "key-passphrase",
+    const loadedSecrets = await store.loadSecrets("prod-pg", [
+      "password",
+      "sshPassphrase",
+      "sshPassword",
+    ])
+    expect(extractSshTunnelSecrets(loadedSecrets)).toEqual({
+      password: "ssh-pw",
+      passphrase: "key-passphrase",
     })
 
     // Clearing a secret deletes it from the vault
@@ -142,7 +160,7 @@ describe("Connection manager (#19)", () => {
     expect(entries.has(secretUrl("prod-pg", "password"))).toBe(false)
 
     // Deleting the connection removes it from disk and vault
-    await store.deleteConnection("prod-pg", ["password", "sshPassphrase"])
+    await store.deleteConnection("prod-pg", ["password", "sshPassphrase", "sshPassword"])
     expect(await store.load()).toEqual([])
     expect(entries.size).toBe(0)
   })
@@ -152,7 +170,6 @@ describe("Connection manager (#19)", () => {
     const { vault } = createMemoryVault()
     const diskPath = join(dir, "connections.json")
 
-    // Legacy v0 format (missing readOnly / confirmWrites defaults)
     const legacy = {
       version: 0,
       connections: [
@@ -174,17 +191,30 @@ describe("Connection manager (#19)", () => {
     expect(migrated[0]?.readOnly).toBe(false)
     expect(migrated[0]?.confirmWrites).toBe(false)
 
-    // Backup copy exists with original v0 contents
     const backupPath = join(dir, "connections.v0.backup.json")
     expect(existsSync(backupPath)).toBe(true)
     expect(JSON.parse(readFileSync(backupPath, "utf8"))).toEqual(legacy)
 
-    // Disk file is now upgraded to current version
     const updated = JSON.parse(readFileSync(diskPath, "utf8")) as { version: number }
     expect(updated.version).toBe(CONNECTIONS_SCHEMA_VERSION)
   })
 
-  test("testConnection names the failing step: SSH, TCP or socket, TLS, or authentication", async () => {
+  test("testConnection runs through DriverConnection Worker and classifies SSH, TCP/socket, TLS, auth, and post-login errors", async () => {
+    // 1. Real DriverConnection + SQLite Worker test
+    const dir = makeTempDir()
+    const dbPath = join(dir, "live.sqlite")
+    const session = await sqliteDriver.connect({ path: dbPath }, {}, { readOnly: false })
+    await session.close()
+
+    const workerOk = await testConnection({
+      driver: sqliteDriver,
+      config: { path: dbPath },
+      secrets: {},
+      createWorker: () => new Worker(sqliteWorkerUrl),
+    })
+    expect(workerOk.ok).toBe(true)
+
+    // 2. Step classification including post-login errors (e.g. 3D000 nonexistent database)
     expect(classifyConnectionError(createDriverError("auth", "bad password"), false)).toBe(
       "authentication",
     )
@@ -194,8 +224,17 @@ describe("Connection manager (#19)", () => {
     expect(
       classifyConnectionError(createDriverError("connection-lost", "ECONNREFUSED"), false),
     ).toBe("TCP or socket")
+    expect(
+      classifyConnectionError(
+        createDriverError("other", 'database "missing_db" does not exist (3D000)'),
+        false,
+      ),
+    ).toBeUndefined()
 
-    const failingDriver = (kind: "auth" | "tls" | "connection-lost", msg: string): Driver => ({
+    const failingDriver = (
+      kind: "auth" | "tls" | "connection-lost" | "other",
+      msg: string,
+    ): Driver => ({
       id: "mock-pg",
       displayName: "Mock PG",
       connectionFields: [],
@@ -211,8 +250,8 @@ describe("Connection manager (#19)", () => {
       driver: failingDriver("connection-lost", "unreachable"),
       config: { host: "db.internal", port: "5432" },
       secrets: {},
-      ssh: { enabled: true, host: "bastion", port: 22, username: "ops" },
-      openSshTunnel: async () => {
+      ssh: { enabled: true, host: "bastion", port: 22, user: "ops" },
+      createSshTunnel: async () => {
         throw new Error("Host key verification failed")
       },
     })
@@ -222,40 +261,19 @@ describe("Connection manager (#19)", () => {
       expect(sshFail.message).toContain("Host key")
     }
 
-    // TLS failure step
-    const tlsFail = await testConnection({
-      driver: failingDriver("tls", "certificate expired"),
+    // Post-login error leaves step undefined so driver message is shown directly
+    const postLoginFail = await testConnection({
+      driver: failingDriver("other", 'database "nonexistent" does not exist'),
       config: { host: "db.example.com", port: "5432" },
       secrets: {},
     })
-    expect(tlsFail.ok).toBe(false)
-    if (!tlsFail.ok) {
-      expect(tlsFail.step).toBe("TLS")
+    expect(postLoginFail.ok).toBe(false)
+    if (!postLoginFail.ok) {
+      expect(postLoginFail.step).toBeUndefined()
+      expect(postLoginFail.message).toContain("nonexistent")
     }
 
-    // Auth failure step
-    const authFail = await testConnection({
-      driver: failingDriver("auth", "password authentication failed"),
-      config: { host: "db.example.com", port: "5432" },
-      secrets: {},
-    })
-    expect(authFail.ok).toBe(false)
-    if (!authFail.ok) {
-      expect(authFail.step).toBe("authentication")
-    }
-
-    // TCP or socket failure step
-    const tcpFail = await testConnection({
-      driver: failingDriver("connection-lost", "connect ECONNREFUSED 127.0.0.1:5432"),
-      config: { host: "127.0.0.1", port: "5432" },
-      secrets: {},
-    })
-    expect(tcpFail.ok).toBe(false)
-    if (!tcpFail.ok) {
-      expect(tcpFail.step).toBe("TCP or socket")
-    }
-
-    // Success closes both session and temporary SSH tunnel
+    // Success through SSH tunnel closes both session and tunnel
     let sessionClosed = false
     let tunnelClosed = false
     let seenHost = ""
@@ -287,15 +305,19 @@ describe("Connection manager (#19)", () => {
     const ok = await testConnection({
       driver: okDriver,
       config: { host: "db.internal", port: "5432" },
-      secrets: {},
-      ssh: { enabled: true, host: "bastion", port: 22, username: "ops" },
-      openSshTunnel: async () => ({
-        localHost: "127.0.0.1",
-        localPort: 54321,
-        async close() {
-          tunnelClosed = true
-        },
-      }),
+      secrets: { sshPassphrase: "secret" },
+      ssh: { enabled: true, host: "bastion", port: 22, user: "ops" },
+      createSshTunnel: async (params) => {
+        expect(params.secrets.passphrase).toBe("secret")
+        expect(params.config.user).toBe("ops")
+        return {
+          localHost: "127.0.0.1",
+          localPort: 54321,
+          async close() {
+            tunnelClosed = true
+          },
+        }
+      },
     })
     expect(ok.ok).toBe(true)
     expect(seenHost).toBe("127.0.0.1")

@@ -1,20 +1,15 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { appPaths, credentials, ensureDir } from "@solo/solid"
+import type { SshTunnelConfig, SshTunnelSecrets } from "@rowhound/driver-api"
 import { resolveConnectionColour, type ConnectionColour } from "../safeguards.ts"
 
 export const CONNECTIONS_SCHEMA_VERSION = 1
 
 export const SSH_SECRET_FIELDS = ["sshPassword", "sshPassphrase"] as const
 
-export interface SshConnectionSettings {
+export interface SavedSshConfig extends SshTunnelConfig {
   enabled: boolean
-  host: string
-  port?: number
-  username?: string
-  identityFile?: string
-  useAgent?: boolean
-  localPort?: number
 }
 
 export interface SavedConnection {
@@ -22,7 +17,7 @@ export interface SavedConnection {
   name: string
   driverId: string
   config: Record<string, string>
-  ssh?: SshConnectionSettings
+  ssh?: SavedSshConfig
   colour?: ConnectionColour | null
   label?: string
   readOnly: boolean
@@ -68,6 +63,13 @@ export function secretUrl(connectionId: string, field: string): string {
   return `rowhound://${encodeURIComponent(connectionId)}/${encodeURIComponent(field)}`
 }
 
+export function extractSshTunnelSecrets(secrets: Record<string, string>): SshTunnelSecrets {
+  return {
+    ...(secrets.sshPassword ? { password: secrets.sshPassword } : {}),
+    ...(secrets.sshPassphrase ? { passphrase: secrets.sshPassphrase } : {}),
+  }
+}
+
 function normalizeConnection(raw: Record<string, unknown>): SavedConnection {
   const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : crypto.randomUUID()
   const name = typeof raw.name === "string" ? raw.name : "Untitled connection"
@@ -80,19 +82,28 @@ function normalizeConnection(raw: Record<string, unknown>): SavedConnection {
     else if (v !== null && v !== undefined) config[k] = String(v)
   }
 
-  let ssh: SshConnectionSettings | undefined
+  let ssh: SavedSshConfig | undefined
   if (raw.ssh && typeof raw.ssh === "object") {
     const s = raw.ssh as Record<string, unknown>
+    const user =
+      typeof s.user === "string" && s.user
+        ? s.user
+        : typeof s.username === "string" && s.username
+          ? s.username
+          : undefined
     ssh = {
       enabled: Boolean(s.enabled),
       host: typeof s.host === "string" ? s.host : "",
       ...(typeof s.port === "number" ? { port: s.port } : {}),
-      ...(typeof s.username === "string" && s.username ? { username: s.username } : {}),
+      ...(user ? { user } : {}),
       ...(typeof s.identityFile === "string" && s.identityFile
         ? { identityFile: s.identityFile }
         : {}),
-      ...(typeof s.useAgent === "boolean" ? { useAgent: s.useAgent } : {}),
-      ...(typeof s.localPort === "number" ? { localPort: s.localPort } : {}),
+      ...(typeof s.knownHostsFile === "string" && s.knownHostsFile
+        ? { knownHostsFile: s.knownHostsFile }
+        : {}),
+      ...(typeof s.sshBinary === "string" && s.sshBinary ? { sshBinary: s.sshBinary } : {}),
+      ...(typeof s.connectTimeoutMs === "number" ? { connectTimeoutMs: s.connectTimeoutMs } : {}),
     }
   }
 
@@ -118,20 +129,8 @@ function backupPathForVersion(configDir: string, oldVersion: number): string {
   return join(configDir, `connections.v${oldVersion}.${Date.now()}.backup.json`)
 }
 
-function migrateConnectionsFile(
-  raw: Record<string, unknown>,
-  fromVersion: number,
-): ConnectionsFile {
+function migrateConnectionsFile(raw: Record<string, unknown>): ConnectionsFile {
   const items = Array.isArray(raw.connections) ? raw.connections : []
-  // v0 -> v1: ensure readOnly, confirmWrites, normalised colour/label, and string config values.
-  if (fromVersion < 1) {
-    return {
-      version: CONNECTIONS_SCHEMA_VERSION,
-      connections: items
-        .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"))
-        .map(normalizeConnection),
-    }
-  }
   return {
     version: CONNECTIONS_SCHEMA_VERSION,
     connections: items
@@ -153,13 +152,15 @@ export function createConnectionStore(options: ConnectionStoreOptions = {}): Con
     }
   }
 
-  function writeFile(connections: SavedConnection[]): void {
+  function writeFileAtomic(connections: SavedConnection[]): void {
     ensureConfigDir()
     const payload: ConnectionsFile = {
       version: CONNECTIONS_SCHEMA_VERSION,
       connections,
     }
-    writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8")
+    const tmpPath = join(configDir, `.connections.${crypto.randomUUID()}.tmp`)
+    writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8")
+    renameSync(tmpPath, filePath)
   }
 
   async function load(): Promise<SavedConnection[]> {
@@ -179,8 +180,8 @@ export function createConnectionStore(options: ConnectionStoreOptions = {}): Con
     if (fileVersion < CONNECTIONS_SCHEMA_VERSION) {
       const backupPath = backupPathForVersion(configDir, fileVersion)
       copyFileSync(filePath, backupPath)
-      const migrated = migrateConnectionsFile(parsed, fileVersion)
-      writeFile(migrated.connections)
+      const migrated = migrateConnectionsFile(parsed)
+      writeFileAtomic(migrated.connections)
       return migrated.connections
     }
 
@@ -221,7 +222,7 @@ export function createConnectionStore(options: ConnectionStoreOptions = {}): Con
     } else {
       existing[index] = sanitized
     }
-    writeFile(existing)
+    writeFileAtomic(existing)
 
     for (const [field, value] of Object.entries(secrets)) {
       const url = secretUrl(sanitized.id, field)
@@ -253,7 +254,7 @@ export function createConnectionStore(options: ConnectionStoreOptions = {}): Con
   ): Promise<void> {
     const existing = await load()
     const next = existing.filter((c) => c.id !== id)
-    writeFile(next)
+    writeFileAtomic(next)
 
     const fieldsToDelete = new Set<string>([...secretFields, ...SSH_SECRET_FIELDS])
     for (const field of fieldsToDelete) {
