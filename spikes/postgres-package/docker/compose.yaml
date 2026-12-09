@@ -1,0 +1,46 @@
+# Containers for spike #4. Ports on the host: 55432 Postgres with TLS, 55433 Postgres without TLS, 56432 PgBouncer.
+name: rowhound-spike4
+services:
+  pg-ssl:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres-pass
+    # A key file on a Windows bind mount looks world-readable, which Postgres refuses: copy it first.
+    entrypoint: >
+      sh -c "mkdir -p /tls && cp /certs-src/server.crt /certs-src/server.key /certs-src/ca.crt /tls/
+      && chown -R postgres:postgres /tls && chmod 600 /tls/server.key
+      && mkdir -p /sockets && chown postgres:postgres /sockets && chmod 777 /sockets
+      && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
+      -c ssl_ca_file=/tls/ca.crt -c hba_file=/etc/pg_hba.conf -c unix_socket_directories=/var/run/postgresql,/sockets"
+    volumes:
+      - ./certs:/certs-src:ro
+      - ./pg_hba.conf:/etc/pg_hba.conf:ro
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - sockets:/sockets
+    ports: ["55432:5432"]
+  pg-nossl:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres-pass
+    command: postgres -c ssl=off -c hba_file=/etc/pg_hba.conf
+    volumes:
+      - ./pg_hba.conf:/etc/pg_hba.conf:ro
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports: ["55433:5432"]
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    environment:
+      DB_HOST: pg-ssl
+      DB_USER: bounceruser
+      DB_PASSWORD: bouncer-pass
+      DB_NAME: postgres
+      POOL_MODE: transaction
+      AUTH_TYPE: scram-sha-256
+      MAX_PREPARED_STATEMENTS: "0"
+      # Fewer server connections than clients, so a client's transactions land on different server connections.
+      DEFAULT_POOL_SIZE: "2"
+      SERVER_TLS_SSLMODE: disable
+    depends_on: [pg-ssl]
+    ports: ["54432:5432"]
+volumes:
+  sockets:
