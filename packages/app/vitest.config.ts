@@ -1,10 +1,16 @@
 import { defineConfig } from "vitest/config"
+import { solidUniversal } from "@solo/solid/vite"
 
 export default defineConfig({
+  plugins: [solidUniversal()],
   test: {
-    include: ["**/*.test.ts"],
+    include: ["**/*.test.tsx"],
     exclude: ["node_modules/**", "dist/**"],
-    // No tests yet; the app automation suite comes later.
     passWithNoTests: true,
+    server: {
+      deps: {
+        inline: [/@solo\/solid/, /solid-js/, /@solidjs\//],
+      },
+    },
   },
 })
