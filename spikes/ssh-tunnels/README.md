@@ -1,0 +1,195 @@
+# Spike #5: SSH tunnels through the system `ssh`
+
+Can a desktop app with no terminal drive the system `ssh` for a tunnel? Every
+check runs the tunnel the way Rowhound would:
+
+```
+ssh -N -L 127.0.0.1:<free port>:pg:5432 -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=2 -o ServerAliveCountMax=2 -o ConnectTimeout=5 -o LogLevel=DEBUG1 ...
+```
+
+- **Prompts:** every prompt goes through an askpass helper
+  (`SSH_ASKPASS=<helper>`, `SSH_ASKPASS_REQUIRE=force`).
+  - `askpass.ts` stands in for the one Rowhound would ship. It is compiled
+    with `bun build --compile`.
+  - It records each prompt and answers from a list the check gives it.
+  - If no answer matches, it exits 1, which `ssh` takes as "cancelled".
+- **Errors:** they come from `ssh`'s stderr.
+- **When a tunnel counts as up:** a Postgres query through the local port
+  must work.
+
+## Setup
+
+`docker/compose.yaml` starts three containers:
+
+- `bastion`: an OpenSSH server (Alpine), the only one reachable from the
+  host, on port 2222.
+- `inner`: a second OpenSSH server, reachable only through `bastion`. It is
+  for `ProxyJump`.
+- `pg`: PostgreSQL 17, on an internal network that no host port reaches.
+
+On both SSH servers:
+
+- `keyuser` logs in with an ed25519 key whose passphrase is `key-pass`.
+- `pwuser` logs in with a password.
+- sshd's `PerSourcePenalties` is turned off. Otherwise the deliberately
+  failed logins get the host refused at the banner for the checks that
+  follow.
+
+```sh
+cd spikes/ssh-tunnels
+bun install
+mkdir -p docker/keys
+ssh-keygen -q -t ed25519 -N key-pass -C spike-key -f docker/keys/id_ed25519
+ssh-keygen -q -t ed25519 -N "" -C other-key -f docker/keys/other_ed25519
+cp docker/keys/id_ed25519.pub docker/keys/authorized_keys
+docker compose -f docker/compose.yaml up -d --build
+bun run prepare.ts     # work/: the key (ACL locked on Windows), host keys, the askpass helper
+bun checks.ts          # Windows: C:\Windows\System32\OpenSSH\ssh.exe; SPIKE_SSH=... for another ssh
+```
+
+To run on Linux, use a container on the `rowhound-spike5_edge` network, with
+`openssh-client` installed and `SPIKE_IN_COMPOSE=1`. Copy in `work/*_host_key.pub`
+and `docker/keys/` too (see `results-linux-x64-docker.json`).
+
+The keys and `work/` are not committed.
+
+**Runs** (Bun 1.4.5):
+
+- Windows 11 x64, built-in client `OpenSSH_for_Windows_9.5p2`: 21 checks.
+- Linux x64, `oven/bun:1.4.5` with `OpenSSH_10.0p2` (Debian): 20 checks.
+
+Every check that ran behaved as Rowhound needs.
+
+The raw results are in `results-win32-x64.json` and
+`results-linux-x64-docker.json`.
+
+## Results
+
+### Login methods
+
+| Check | Windows | Linux | Prompts askpass got |
+|---|---|---|---|
+| Key with a passphrase | ✓ up | ✓ up | `Enter passphrase for key '<path>':` |
+| Wrong passphrase | ✓ fails: `Permission denied (publickey,password).` | ✓ same | the same prompt, 3 times |
+| User cancels the passphrase prompt | ✓ fails, same message | ✓ same | one prompt, cancelled |
+| Password login | ✓ up | ✓ up | `pwuser@<host>'s password:` |
+| Wrong password | ✓ fails: `Permission denied` | ✓ same | one prompt (`NumberOfPasswordPrompts=1`) |
+| SSH agent | not run (see below) | ✓ up | none: the key was added with `ssh-add`, through the same askpass |
+| Host alias from a config file | ✓ up | ✓ up | passphrase |
+| `ProxyJump` (bastion, then inner, then Postgres) | ✓ up | ✓ up | passphrase, once per hop |
+
+- **The Windows agent was not run.** The agent there is the "OpenSSH
+  Authentication Agent" service, and on this machine it is `DISABLED`, the
+  Windows default. Turning it on needs an administrator, so the spike reports
+  its state and doesn't change it.
+- **The config file check used `-F <file>`**, so the user's own
+  `~/.ssh/config` wasn't touched. Rowhound would leave `-F` out, so that
+  `ssh` reads `~/.ssh/config` as it is.
+- On Windows the config file and the key must be readable only by their
+  owner. Windows OpenSSH checks the file ACLs, and `prepare.ts` sets them with
+  `icacls`.
+
+### Host keys
+
+| Check | Windows | Linux |
+|---|---|---|
+| Unknown host key, the user says no | ✓ fails: `Host key verification failed.` | ✓ same |
+| Unknown host key, the user says yes | ✓ up, and the key is added to the known_hosts file in use | ✓ same |
+| Unknown host key, `StrictHostKeyChecking=yes` | ✓ fails without asking: `No ED25519 host key is known for …` | ✓ same |
+| Changed host key | ✓ fails: `Host key for … has changed and you have requested strict checking.` Nothing is asked. | ✓ same |
+
+- **The host-key question does go through askpass, on both platforms.**
+  The prompt has three lines:
+  - `The authenticity of host '…' can't be established.`
+  - `ED25519 key fingerprint is SHA256:…`
+  - `Are you sure you want to continue connecting (yes/no/[fingerprint])?`
+
+  So Rowhound can show the fingerprint and pass on the user's answer. It
+  never needs to accept silently.
+- **A changed key is never accepted.** `ssh` stops before asking anything.
+
+### Readiness and errors by step
+
+`ssh` gives no "ready" message by default. What the logs show:
+
+- `Authenticated to …` (at `LogLevel=VERBOSE`) comes **before** the forward
+  is set up.
+- `Local forwarding listening on 127.0.0.1 port N` (at `DEBUG1`) is logged
+  **even when the port then turns out to be taken.**
+- `Entering interactive session.` (at `DEBUG1`) comes only after every
+  forward is set up. With `ExitOnForwardFailure=yes` it never comes when a
+  forward fails. **That is the reliable signal.** From the start of `ssh` to
+  that line took 100–300 ms with a key, and 400–800 ms through `ProxyJump`.
+- Connecting to the local port isn't a reliable signal either. If another
+  program holds the port, the connection reaches that program.
+
+| Step that fails | Windows stderr | Linux stderr |
+|---|---|---|
+| Name lookup | `ssh: Could not resolve hostname …: <OS message, in the system language>` | `…: Name or service not known` |
+| Connect | `banner exchange: Connection to UNKNOWN port -1: Connection refused` | `ssh: connect to host bastion port 2299: Connection refused` |
+| Login | `<user>@<host>: Permission denied (publickey,password).` | same |
+| Local forward (port taken) | `bind [127.0.0.1]:N: Permission denied` … `Could not request local forwarding.` | `bind …: Address already in use` … `Could not request local forwarding.` |
+| Forward target (the server can't reach it) | `ssh` stays up; each connection through the tunnel is reset, and stderr says `channel N: open failed: connect failed: Name does not resolve` | same |
+
+All of these end with exit code 255, except the forward target, which leaves
+`ssh` running.
+
+The messages differ between the two clients, and the name lookup message is
+in the system language on Windows. So Rowhound has to find the step from the
+stable parts: `Could not resolve hostname`, `Connection refused`,
+`Permission denied`, `Could not request local forwarding`, `open failed`.
+
+### Recovery (Windows host)
+
+- **Bastion restarted** (`docker compose restart -t 0`): `ssh` exited with
+  255 after 0.9 s. A new `ssh` was up 1 s later.
+- **Network silent** (bastion paused): with `ServerAliveInterval=2` and
+  `ServerAliveCountMax=2`, `ssh` exited with 255 after 5.5 s:
+  `Timeout, server localhost not responding.`
+- So Rowhound notices a dropped tunnel when `ssh` exits, and recovers by
+  starting `ssh` again.
+
+### `ssh` missing
+
+✓ Spawning an `ssh` that doesn't exist fails at once with `ENOENT`, on both
+platforms. Rowhound can catch that and show how to install the client. On
+Windows the OpenSSH client is an optional feature: **Settings → System →
+Optional features → OpenSSH Client**, or
+`Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0` in an
+administrator PowerShell.
+
+The check spawns a path that doesn't exist. The client was not uninstalled
+from this machine.
+
+## For @ata-sesli
+
+1. **How to tell the tunnel is up.** Options:
+   - (a) Run `ssh` at `LogLevel=DEBUG1` and wait for
+     `Entering interactive session.` It is reliable on both clients, but it
+     parses debug output, and the debug lines fill stderr.
+   - (b) Wait for `Authenticated to` (`VERBOSE`), then a short grace period
+     to see whether `ssh` exits. Less output, but it is a race.
+   - (c) `ssh -f` with `ExitOnForwardFailure=yes`. It goes to the background
+     only once the forwards are up. But Windows OpenSSH can't fork, and
+     Rowhound would lose the child process it manages.
+2. **Writing to known_hosts.** When the user answers "yes", `ssh` writes the
+   key to the first `UserKnownHostsFile`. Options:
+   - (a) Let it write to the user's `~/.ssh/known_hosts`, as a terminal would.
+   - (b) Pass Rowhound's own file first and the user's file second
+     (`UserKnownHostsFile "<rowhound>/known_hosts" ~/.ssh/known_hosts`). Keys
+     the user already trusts still work, and new ones go to Rowhound's file.
+   - (c) `StrictHostKeyChecking=yes`, with Rowhound showing the fingerprint
+     from the error and adding the key itself.
+3. **The Windows agent.** The agent service is disabled by default. Either
+   Rowhound says so when the agent isn't reachable, or it leaves the agent to
+   the user's own setup and says nothing.
+
+## Not covered
+
+- macOS was not run.
+- Linux ran in Docker, not on a Linux desktop. It had no recovery checks,
+  since those need `docker` on the host.
+- None of this ran inside the compiled Rowhound executable. Only the askpass
+  helper was compiled.
+- The Windows SSH agent was not run (the service is disabled; see above).

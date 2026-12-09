@@ -1,0 +1,233 @@
+{
+  "platform": "linux-x64-docker",
+  "bun": "1.4.5",
+  "ssh": "OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.7 9 Jun 2026",
+  "results": [
+    {
+      "group": "login",
+      "check": "key with a passphrase, passphrase through askpass",
+      "expected": "up, one passphrase prompt",
+      "outcome": "up: ready after 251 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "prompts": [
+        "Enter passphrase for key '/w/work/id_ed25519':"
+      ],
+      "stderr": "",
+      "as_expected": true,
+      "ms": 313
+    },
+    {
+      "group": "login",
+      "check": "key with a passphrase, wrong passphrase",
+      "expected": "fails",
+      "outcome": "ssh exited (255) before the tunnel was up: keyuser@bastion: Permission denied (publickey,password).",
+      "prompts": [
+        "Enter passphrase for key '/w/work/id_ed25519':",
+        "Enter passphrase for key '/w/work/id_ed25519':",
+        "Enter passphrase for key '/w/work/id_ed25519':"
+      ],
+      "stderr": "keyuser@bastion: Permission denied (publickey,password).",
+      "as_expected": true,
+      "ms": 503
+    },
+    {
+      "group": "login",
+      "check": "key with a passphrase, user cancels the prompt",
+      "expected": "fails",
+      "outcome": "ssh exited (255) before the tunnel was up: keyuser@bastion: Permission denied (publickey,password).",
+      "prompts": [
+        "Enter passphrase for key '/w/work/id_ed25519': (cancelled)"
+      ],
+      "stderr": "keyuser@bastion: Permission denied (publickey,password).",
+      "as_expected": true,
+      "ms": 101
+    },
+    {
+      "group": "login",
+      "check": "password login through askpass",
+      "expected": "up, one password prompt",
+      "outcome": "up: ready after 100 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "prompts": [
+        "pwuser@bastion's password:"
+      ],
+      "stderr": "",
+      "as_expected": true,
+      "ms": 109
+    },
+    {
+      "group": "login",
+      "check": "password login, wrong password",
+      "expected": "fails",
+      "outcome": "ssh exited (255) before the tunnel was up: pwuser@bastion: Permission denied (publickey,password).",
+      "prompts": [
+        "pwuser@bastion's password:"
+      ],
+      "stderr": "pwuser@bastion: Permission denied (publickey,password).",
+      "as_expected": true,
+      "ms": 101
+    },
+    {
+      "group": "login",
+      "check": "SSH agent (ssh-add: Identity added: /w/work/id_ed25519 (spike-key); no -i)",
+      "expected": "up, no prompt",
+      "outcome": "up: ready after 100 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "prompts": [],
+      "stderr": "",
+      "as_expected": true,
+      "ms": 152
+    },
+    {
+      "group": "login",
+      "check": "host alias from an ssh config file",
+      "expected": "up",
+      "outcome": "up: ready after 251 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "prompts": [
+        "Enter passphrase for key '/w/work/id_ed25519':"
+      ],
+      "stderr": "",
+      "as_expected": true,
+      "ms": 299
+    },
+    {
+      "group": "login",
+      "check": "ProxyJump (bastion, then inner, then Postgres)",
+      "expected": "up, a passphrase prompt per hop",
+      "outcome": "up: ready after 401 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "prompts": [
+        "Enter passphrase for key '/w/work/id_ed25519':",
+        "Enter passphrase for key '/w/work/id_ed25519':"
+      ],
+      "stderr": "",
+      "as_expected": true,
+      "ms": 454
+    },
+    {
+      "group": "host key",
+      "check": "unknown host key, user says no",
+      "expected": "fails, the question reaches askpass",
+      "outcome": "ssh exited (255) before the tunnel was up: Host key verification failed.",
+      "prompts": [
+        "The authenticity of host 'bastion (172.22.0.2)' can't be established.\nED25519 key fingerprint is SHA256:fvTe8CYw7zELetB8pRiY9GpuGxlQHVfXVv4oWpMypO0.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?"
+      ],
+      "stderr": "Host key verification failed.",
+      "as_expected": true,
+      "ms": 51
+    },
+    {
+      "group": "host key",
+      "check": "unknown host key, user says yes",
+      "expected": "up, the question reaches askpass",
+      "outcome": "up: ready after 251 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "prompts": [
+        "The authenticity of host 'bastion (172.22.0.2)' can't be established.\nED25519 key fingerprint is SHA256:fvTe8CYw7zELetB8pRiY9GpuGxlQHVfXVv4oWpMypO0.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?",
+        "Enter passphrase for key '/w/work/id_ed25519':"
+      ],
+      "stderr": "",
+      "as_expected": true,
+      "ms": 299
+    },
+    {
+      "group": "host key",
+      "check": "known_hosts after \"yes\"",
+      "expected": "the key is added",
+      "outcome": "added: bastion ssh-ed25519",
+      "prompts": [],
+      "stderr": "",
+      "as_expected": true,
+      "ms": 0
+    },
+    {
+      "group": "host key",
+      "check": "unknown host key, StrictHostKeyChecking=yes",
+      "expected": "fails without asking",
+      "outcome": "ssh exited (255) before the tunnel was up: No ED25519 host key is known for bastion and you have requested strict checking. | Host key verification failed.",
+      "prompts": [],
+      "stderr": "No ED25519 host key is known for bastion and you have requested strict checking. | Host key verification failed.",
+      "as_expected": true,
+      "ms": 51
+    },
+    {
+      "group": "host key",
+      "check": "changed host key",
+      "expected": "fails, never accepted",
+      "outcome": "ssh exited (255) before the tunnel was up:   ssh-keygen -f '/w/work/known_hosts' -R 'bastion' | Host key for bastion has changed and you have requested strict checking. | Host key verification failed.",
+      "prompts": [],
+      "stderr": "  ssh-keygen -f '/w/work/known_hosts' -R 'bastion' | Host key for bastion has changed and you have requested strict checking. | Host key verification failed.",
+      "as_expected": true,
+      "ms": 51
+    },
+    {
+      "group": "readiness and errors",
+      "check": "unknown SSH host name",
+      "expected": "fails at name lookup",
+      "outcome": "ssh exited (255) before the tunnel was up: ssh: Could not resolve hostname no-such-host.invalid: Name or service not known",
+      "prompts": [],
+      "stderr": "ssh: Could not resolve hostname no-such-host.invalid: Name or service not known",
+      "as_expected": true,
+      "ms": 51
+    },
+    {
+      "group": "readiness and errors",
+      "check": "nothing listening on the SSH port",
+      "expected": "fails at connect",
+      "outcome": "ssh exited (255) before the tunnel was up: ssh: connect to host bastion port 2299: Connection refused",
+      "prompts": [],
+      "stderr": "ssh: connect to host bastion port 2299: Connection refused",
+      "as_expected": true,
+      "ms": 51
+    },
+    {
+      "group": "readiness and errors",
+      "check": "authentication refused",
+      "expected": "fails at login",
+      "outcome": "ssh exited (255) before the tunnel was up: pwuser@bastion: Permission denied (publickey,password).",
+      "prompts": [],
+      "stderr": "pwuser@bastion: Permission denied (publickey,password).",
+      "as_expected": true,
+      "ms": 101
+    },
+    {
+      "group": "readiness and errors",
+      "check": "local port already in use (ExitOnForwardFailure=yes)",
+      "expected": "fails at forwarding",
+      "outcome": "ssh exited (255) before the tunnel was up: bind [127.0.0.1]:41717: Address already in use | channel_setup_fwd_listener_tcpip: cannot listen to port: 41717 | Could not request local forwarding.",
+      "prompts": [
+        "Enter passphrase for key '/w/work/id_ed25519':"
+      ],
+      "stderr": "bind [127.0.0.1]:41717: Address already in use | channel_setup_fwd_listener_tcpip: cannot listen to port: 41717 | Could not request local forwarding.",
+      "as_expected": true,
+      "ms": 203
+    },
+    {
+      "group": "readiness and errors",
+      "check": "forward target that doesn't resolve on the server",
+      "expected": "ssh stays up; the query fails",
+      "outcome": "read ECONNRESET: channel 1: open failed: connect failed: Name does not resolve",
+      "prompts": [
+        "Enter passphrase for key '/w/work/id_ed25519':"
+      ],
+      "stderr": "channel 1: open failed: connect failed: Name does not resolve",
+      "as_expected": true,
+      "ms": 6193
+    },
+    {
+      "group": "recovery",
+      "check": "tunnel drops and comes back",
+      "expected": "",
+      "outcome": "run on the host only (needs docker)",
+      "prompts": [],
+      "stderr": "",
+      "as_expected": null,
+      "ms": 0
+    },
+    {
+      "group": "ssh missing",
+      "check": "ssh not installed (a path that doesn't exist)",
+      "expected": "spawn fails with ENOENT",
+      "outcome": "spawn error ENOENT",
+      "prompts": [],
+      "stderr": "",
+      "as_expected": true,
+      "ms": 1
+    }
+  ]
+}

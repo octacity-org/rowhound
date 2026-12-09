@@ -1,0 +1,8 @@
+{
+  "name": "spike-ssh-tunnels",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "postgres": "4.2.0"
+  }
+}
