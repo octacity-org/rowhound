@@ -2,5 +2,7 @@ node_modules/
 dist/
 *.node
 .DS_Store
+# Generated ANTLR parsers (built by `bun run --cwd packages/sql-syntax build`).
+packages/sql-syntax/src/generated/
 # Local planning notes, not part of the repository.
 /notes/
