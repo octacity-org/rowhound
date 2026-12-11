@@ -50,6 +50,8 @@ export function ConnectionManager(props: ConnectionManagerProps) {
     defaultDriver ? buildConnectionFormModel(defaultDriver).initialConfig : {},
   )
   const [secrets, setSecrets] = createSignal<Record<string, string>>({})
+  /** Names of secret fields currently stored in the vault for the edited connection (values are never prefilled). */
+  const [storedSecretFields, setStoredSecretFields] = createSignal<ReadonlySet<string>>(new Set())
   const [sshEnabled, setSshEnabled] = createSignal(false)
   const [sshHost, setSshHost] = createSignal("")
   const [sshPort, setSshPort] = createSignal("22")
@@ -77,6 +79,7 @@ export function ConnectionManager(props: ConnectionManagerProps) {
     setName("")
     setConfig(drv ? buildConnectionFormModel(drv).initialConfig : {})
     setSecrets({})
+    setStoredSecretFields(new Set())
     setSshEnabled(false)
     setSshHost("")
     setSshPort("22")
@@ -109,14 +112,38 @@ export function ConnectionManager(props: ConnectionManagerProps) {
     setActiveTab("General")
     setTestResult(null)
     setErrors([])
+    // Never prefill stored secrets into plain-text <input> fields; only track which fields have a stored value.
+    setSecrets({})
+    setStoredSecretFields(new Set())
 
     try {
       const secretFields = [...(drv?.secretFields ?? []), ...SSH_SECRET_FIELDS]
       const loaded = await props.store.loadSecrets(conn.id, secretFields)
-      setSecrets(loaded)
+      setStoredSecretFields(new Set(Object.keys(loaded)))
     } catch (error) {
       setErrors([error instanceof Error ? error.message : String(error)])
     }
+  }
+
+  function clearSecretField(fieldName: string) {
+    setSecrets((prev) => ({ ...prev, [fieldName]: "" }))
+    setStoredSecretFields((prev) => {
+      const next = new Set(prev)
+      next.delete(fieldName)
+      return next
+    })
+  }
+
+  function mergeSecretsForTest(
+    stored: Record<string, string>,
+    edited: Record<string, string>,
+  ): Record<string, string> {
+    const merged: Record<string, string> = { ...stored }
+    for (const [k, v] of Object.entries(edited)) {
+      if (v === "") delete merged[k]
+      else merged[k] = v
+    }
+    return merged
   }
 
   async function handleOpenDatabaseFiles() {
@@ -177,11 +204,23 @@ export function ConnectionManager(props: ConnectionManagerProps) {
     const driver = currentDriver()
     if (!driver) return
     setTestResult(null)
+    let effectiveSecrets = secrets()
+    const currentId = editingId()
+    if (currentId) {
+      try {
+        const secretFields = [...(driver.secretFields ?? []), ...SSH_SECRET_FIELDS]
+        const stored = await props.store.loadSecrets(currentId, secretFields)
+        effectiveSecrets = mergeSecretsForTest(stored, secrets())
+      } catch (error) {
+        setErrors([error instanceof Error ? error.message : String(error)])
+        return
+      }
+    }
     const workerFactory = props.createWorkerForDriver
     const result = await testConnection({
       driver,
       config: config(),
-      secrets: secrets(),
+      secrets: effectiveSecrets,
       ssh: currentSshConfig(driver),
       createWorker: workerFactory
         ? () => {
@@ -224,6 +263,14 @@ export function ConnectionManager(props: ConnectionManagerProps) {
       await props.store.saveConnection(saved, secrets(), driver.secretFields ?? [])
       props.onConnectionsChange(await props.store.load())
       setEditingId(saved.id)
+      // Update stored secret indicators and clear plain-text secret values from form state
+      const nextStored = new Set(storedSecretFields())
+      for (const [field, val] of Object.entries(secrets())) {
+        if (val.length > 0) nextStored.add(field)
+        else nextStored.delete(field)
+      }
+      setStoredSecretFields(nextStored)
+      setSecrets({})
     } catch (error) {
       setErrors([error instanceof Error ? error.message : String(error)])
     }
@@ -410,17 +457,42 @@ export function ConnectionManager(props: ConnectionManagerProps) {
                                   ? secrets()[field.name] ?? ""
                                   : config()[field.name] ?? ""
                               }
-                              placeholder={field.placeholder ?? field.defaultValue ?? ""}
+                              placeholder={
+                                field.isSecret && storedSecretFields().has(field.name)
+                                  ? "Saved (leave blank to keep)"
+                                  : field.placeholder ?? field.defaultValue ?? ""
+                              }
                               onChange={(event) => {
                                 const val = event.value ?? ""
                                 if (field.isSecret) {
-                                  setSecrets((prev) => ({ ...prev, [field.name]: val }))
+                                  setSecrets((prev) => {
+                                    if (val === "" && storedSecretFields().has(field.name)) {
+                                      const next = { ...prev }
+                                      delete next[field.name]
+                                      return next
+                                    }
+                                    return { ...prev, [field.name]: val }
+                                  })
                                 } else {
                                   setConfig((prev) => ({ ...prev, [field.name]: val }))
                                 }
                               }}
                               style={{ ...INPUT_STYLE, flexGrow: 1 }}
                             />
+                            <Show when={field.isSecret && storedSecretFields().has(field.name)}>
+                              <Button
+                                testId={`clear-secret-${field.name}`}
+                                onClick={() => clearSecretField(field.name)}
+                                style={{
+                                  paddingLeft: 6,
+                                  paddingRight: 6,
+                                  paddingTop: 3,
+                                  paddingBottom: 3,
+                                }}
+                              >
+                                <Text style={{ fontSize: 11 }}>Clear</Text>
+                              </Button>
+                            </Show>
                             <Show when={field.kind === "file"}>
                               <Button
                                 testId={`field-browse-${field.name}`}
@@ -514,27 +586,73 @@ export function ConnectionManager(props: ConnectionManagerProps) {
               </View>
               <View style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                 <Text style={{ fontSize: 11 }}>SSH Password</Text>
-                <input
-                  testId="ssh-password-input"
-                  value={secrets().sshPassword ?? ""}
-                  placeholder="Optional password"
-                  onChange={(event) =>
-                    setSecrets((prev) => ({ ...prev, sshPassword: event.value ?? "" }))
-                  }
-                  style={INPUT_STYLE}
-                />
+                <View style={{ display: "flex", flexDirection: "row", gap: 4 }}>
+                  <input
+                    testId="ssh-password-input"
+                    value={secrets().sshPassword ?? ""}
+                    placeholder={
+                      storedSecretFields().has("sshPassword")
+                        ? "Saved (leave blank to keep)"
+                        : "Optional password"
+                    }
+                    onChange={(event) => {
+                      const val = event.value ?? ""
+                      setSecrets((prev) => {
+                        if (val === "" && storedSecretFields().has("sshPassword")) {
+                          const next = { ...prev }
+                          delete next.sshPassword
+                          return next
+                        }
+                        return { ...prev, sshPassword: val }
+                      })
+                    }}
+                    style={{ ...INPUT_STYLE, flexGrow: 1 }}
+                  />
+                  <Show when={storedSecretFields().has("sshPassword")}>
+                    <Button
+                      testId="clear-secret-sshPassword"
+                      onClick={() => clearSecretField("sshPassword")}
+                      style={{ paddingLeft: 6, paddingRight: 6, paddingTop: 3, paddingBottom: 3 }}
+                    >
+                      <Text style={{ fontSize: 11 }}>Clear</Text>
+                    </Button>
+                  </Show>
+                </View>
               </View>
               <View style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                 <Text style={{ fontSize: 11 }}>Key Passphrase</Text>
-                <input
-                  testId="ssh-passphrase-input"
-                  value={secrets().sshPassphrase ?? ""}
-                  placeholder="Optional key passphrase"
-                  onChange={(event) =>
-                    setSecrets((prev) => ({ ...prev, sshPassphrase: event.value ?? "" }))
-                  }
-                  style={INPUT_STYLE}
-                />
+                <View style={{ display: "flex", flexDirection: "row", gap: 4 }}>
+                  <input
+                    testId="ssh-passphrase-input"
+                    value={secrets().sshPassphrase ?? ""}
+                    placeholder={
+                      storedSecretFields().has("sshPassphrase")
+                        ? "Saved (leave blank to keep)"
+                        : "Optional key passphrase"
+                    }
+                    onChange={(event) => {
+                      const val = event.value ?? ""
+                      setSecrets((prev) => {
+                        if (val === "" && storedSecretFields().has("sshPassphrase")) {
+                          const next = { ...prev }
+                          delete next.sshPassphrase
+                          return next
+                        }
+                        return { ...prev, sshPassphrase: val }
+                      })
+                    }}
+                    style={{ ...INPUT_STYLE, flexGrow: 1 }}
+                  />
+                  <Show when={storedSecretFields().has("sshPassphrase")}>
+                    <Button
+                      testId="clear-secret-sshPassphrase"
+                      onClick={() => clearSecretField("sshPassphrase")}
+                      style={{ paddingLeft: 6, paddingRight: 6, paddingTop: 3, paddingBottom: 3 }}
+                    >
+                      <Text style={{ fontSize: 11 }}>Clear</Text>
+                    </Button>
+                  </Show>
+                </View>
               </View>
             </View>
           </Show>

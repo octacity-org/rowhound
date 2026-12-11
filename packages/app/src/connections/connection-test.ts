@@ -80,6 +80,16 @@ export async function testConnection(input: TestConnectionInput): Promise<Connec
   const sshTunnelFactory = input.createSshTunnel ?? createSystemSshTunnel
 
   if (input.createWorker) {
+    let sshFailed = false
+    const wrappedSshTunnel: SshTunnelFactory = async (params) => {
+      try {
+        return await sshTunnelFactory(params)
+      } catch (err) {
+        sshFailed = true
+        throw err
+      }
+    }
+
     const conn = new DriverConnection({
       createWorker: input.createWorker,
       config: input.config,
@@ -91,7 +101,7 @@ export async function testConnection(input: TestConnectionInput): Promise<Connec
             ssh: {
               config: input.ssh,
               secrets: extractSshTunnelSecrets(input.secrets),
-              createTunnel: sshTunnelFactory,
+              createTunnel: wrappedSshTunnel,
             },
           }
         : {}),
@@ -102,7 +112,7 @@ export async function testConnection(input: TestConnectionInput): Promise<Connec
     } catch (error) {
       return {
         ok: false,
-        step: classifyConnectionError(error, false),
+        step: classifyConnectionError(error, sshFailed),
         message: extractMessage(error),
         durationMs: performance.now() - started,
       }

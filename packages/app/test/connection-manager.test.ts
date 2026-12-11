@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createDriverError, type Driver } from "@rowhound/driver-api"
+import { classifySshStderr, createDriverError, type Driver, type WorkerLike } from "@rowhound/driver-api"
 import { postgresDriver } from "@rowhound/driver-postgres"
 import { sqliteDriver } from "@rowhound/driver-sqlite"
 import {
@@ -245,7 +245,32 @@ describe("Connection manager (#19)", () => {
       },
     })
 
-    // SSH failure step
+    // SSH login rejection through DriverConnection (e.g. OpenSSH Permission denied) must report step "SSH", not "authentication"
+    const sshAuthFail = await testConnection({
+      driver: postgresDriver,
+      config: { host: "db.internal", port: "5432" },
+      secrets: {},
+      ssh: { enabled: true, host: "bastion.example.com", port: 22, user: "ubuntu" },
+      createWorker: () =>
+        ({
+          onmessage: null,
+          onerror: null,
+          postMessage() {},
+          terminate() {},
+        }) as unknown as WorkerLike,
+      createSshTunnel: async () => {
+        throw classifySshStderr(
+          "ubuntu@bastion.example.com: Permission denied (publickey,password).",
+        )
+      },
+    })
+    expect(sshAuthFail.ok).toBe(false)
+    if (!sshAuthFail.ok) {
+      expect(sshAuthFail.step).toBe("SSH")
+      expect(sshAuthFail.message).toContain("Permission denied")
+    }
+
+    // SSH failure step (fallback path)
     const sshFail = await testConnection({
       driver: failingDriver("connection-lost", "unreachable"),
       config: { host: "db.internal", port: "5432" },
