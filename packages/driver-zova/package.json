@@ -1,5 +1,23 @@
 {
   "name": "@rowhound/driver-zova",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./worker": "./src/worker.ts"
+  },
+  "dependencies": {
+    "@rowhound/driver-api": "workspace:*",
+    "zova-js": "1.6.0"
+  },
+  "optionalDependencies": {
+    "zova-db-darwin-arm64": "1.6.0",
+    "zova-db-darwin-x64": "1.6.0",
+    "zova-db-linux-arm64-gnu": "1.6.0",
+    "zova-db-linux-x64-gnu": "1.6.0",
+    "zova-db-windows-x64": "1.6.0"
+  },
+  "scripts": {
+    "test": "bun test"
+  }
 }

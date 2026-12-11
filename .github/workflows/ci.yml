@@ -92,6 +92,9 @@ jobs:
       - name: Run driver-sqlite tests (including conformance suite)
         run: bun run --cwd packages/driver-sqlite test
 
+      - name: Run driver-zova tests (including conformance suite)
+        run: bun run --cwd packages/driver-zova test
+
       - name: Run sql-syntax tests (when configured)
         run: |
           if grep -q '"test"' packages/sql-syntax/package.json; then
