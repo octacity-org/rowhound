@@ -210,7 +210,7 @@ export function Field(props: {
   )
 }
 
-export function TextField(props: {
+export interface TextFieldProps {
   theme: Theme
   value: string
   onChange: (value: string) => void
@@ -218,7 +218,9 @@ export function TextField(props: {
   onSubmit?: () => void
   placeholder?: string
   testId?: string
-}) {
+}
+
+export function TextField(props: TextFieldProps) {
   return (
     <input
       testId={props.testId}

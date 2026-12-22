@@ -87,6 +87,22 @@ function runMigrations(db: Database): void {
   }
 }
 
+/**
+ * Replaces the passwords a statement can spell out: `PASSWORD 'x'` in role and
+ * user-mapping commands, and connection strings or URLs inside a literal.
+ */
+function redactSecrets(sql: string): string {
+  return sql
+    .replace(
+      /\b(password\s*=?\s*)(?:E'(?:[^'\\]|''|\\[\s\S])*'|'(?:[^']|'')*'|\$(\w*)\$[\s\S]*?\$\2\$)/gi,
+      "$1'***'",
+    )
+    .replace(/'(?:[^']|'')*'/g, (literal) =>
+      literal.replace(/\b(password\s*=\s*)(?:''.*?''|[^\s'&]+)/gi, "$1***"),
+    )
+    .replace(/(:\/\/[^\s:@/']*:)[^\s@/']+@/g, "$1***@")
+}
+
 export function openQueryHistory(dbPath: string): QueryHistoryStore {
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(dbPath), { recursive: true })
@@ -114,7 +130,7 @@ export function openQueryHistory(dbPath: string): QueryHistoryStore {
     record(entry: QueryHistoryInput): number {
       const result = insertStmt.run(
         entry.connectionId,
-        entry.sql,
+        redactSecrets(entry.sql),
         entry.startedAt,
         Math.max(0, Math.round(entry.durationMs)),
         entry.rowCount,

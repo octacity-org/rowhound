@@ -102,14 +102,10 @@ describe("buildPostgresOptions", () => {
     expect(tls.checkServerIdentity?.()).toBeUndefined()
   })
 
-  test("uses Unix socket path when socketDir is provided", () => {
-    const opts = buildPostgresOptions(
-      { socketDir: "/var/run/postgresql", database: "app" },
-      {},
-      { readOnly: false },
-    )
-    expect(opts.path).toBe("/var/run/postgresql")
-    expect(opts.host).toBeUndefined()
+  test("uses the socket file inside socketDir", () => {
+    const path = (config: Record<string, string>) => buildPostgresOptions(config, {}, { readOnly: false }).path
+    expect(path({ socketDir: "/var/run/postgresql" })).toBe("/var/run/postgresql/.s.PGSQL.5432")
+    expect(path({ socketDir: "/tmp/", port: "5433" })).toBe("/tmp/.s.PGSQL.5433")
   })
 })
 

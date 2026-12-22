@@ -61,6 +61,7 @@ export {
   type ExportFormat,
   type ExportOptions,
   type ExportResult,
+  type FetchedRows,
 } from "./export.ts"
 
 export {

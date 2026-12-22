@@ -1,4 +1,4 @@
-import type { ExportFormat } from "./export.ts"
+import type { ExportFormat, FetchedRows } from "./export.ts"
 import type {
   Column,
   DbObject,
@@ -60,6 +60,7 @@ export type WorkerRequestPayload =
       format: ExportFormat
       destinationPath: string
       batchSize?: number
+      fetched?: FetchedRows
     }
   | {
       type: "close"

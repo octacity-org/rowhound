@@ -5,6 +5,7 @@ import {
   type Column,
   type DriverError,
   type DriverQueryHandle,
+  type FetchedRows,
   type Row,
 } from "@rowhound/driver-api"
 import type { DataGridController } from "@solo/solid"
@@ -55,6 +56,11 @@ export interface ResultSet {
   attachGrid(grid: GridRows): void
   /** Stops fetching; the rows fetched so far stay. */
   close(): void
+  /**
+   * The rows so far, for an export that reads the rest from the query itself.
+   * The result then fetches no more. Rejects when the rest can no longer be read.
+   */
+  takeForExport(): Promise<FetchedRows>
   rowAsJson(row: number): string | null
 }
 
@@ -68,6 +74,9 @@ export function createResultSet(
   let state: ResultState = "partial"
   let fetching: Promise<ResultView> | null = null
   let grid: GridRows | null = null
+  /** The row past the row limit, which the grid does not show. */
+  let extraRow: Row[] = []
+  let taken = false
   let current: ResultView = { rowCount: 0, state, error: null }
   const [view, setView] = createSignal(current)
 
@@ -92,7 +101,10 @@ export function createResultSet(
     if (rows.length >= limits.rows) {
       // One more row tells a cut-off result from a complete one.
       const extra = await query.fetch(1)
-      if (state === "partial") state = extra === null ? "complete" : "row-limit"
+      if (state === "partial") {
+        state = extra === null ? "complete" : "row-limit"
+        extraRow = extra ?? []
+      }
       return
     }
     // A driver may return fewer rows than asked for before the end, so ask
@@ -150,6 +162,19 @@ export function createResultSet(
       if (state !== "partial") return
       state = "closed"
       publish()
+    },
+    async takeForExport() {
+      await fetching
+      if (state === "complete") return { columns: [...columns], rows, complete: true }
+      if (taken || state === "closed" || state === "error") {
+        throw new Error("The rest of this result is no longer open. Run the query again to export it.")
+      }
+      taken = true
+      if (state === "partial") {
+        state = "closed"
+        publish()
+      }
+      return { columns: [...columns], rows: [...rows, ...extraRow], complete: false }
     },
     rowAsJson(index) {
       const row = rows[index]

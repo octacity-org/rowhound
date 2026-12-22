@@ -1,14 +1,22 @@
 import { For, Match, Show, Switch, type Accessor } from "solid-js"
-import { Button, Text, View, type StyleDesc } from "@solo/solid"
+import { Button, Switch as Toggle, Text, View, type StyleDesc } from "@solo/solid"
 import { SqlEditor } from "../editor/SqlEditor"
 import { ResultGrid } from "../results/ResultGrid"
 import { SchemaBrowser } from "../schema/SchemaBrowser"
 import { formatShortcut } from "../shell/commands"
-import { connectionHex, MONO_FONT, type ShellTheme } from "../shell/theme"
+import { connectionHex, MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
 import { ActionButton, IconButton, LabelChip, Notice, ONE_LINE, SectionHeading } from "../ui/controls"
 import { Icon } from "../ui/Icon"
+import type { ExportFormat } from "@rowhound/driver-api"
 import type { OpenConnection } from "../connections/open-connection"
-import type { QueryTab, StatementOutcome, StatementResult, Workspace } from "./workspace"
+import { PlanView } from "./PlanView"
+import {
+  canExplain,
+  type QueryTab,
+  type StatementOutcome,
+  type StatementResult,
+  type Workspace,
+} from "./workspace"
 
 interface PaneProps {
   workspace: Workspace
@@ -30,12 +38,21 @@ function paneStyle(shown: boolean): StyleDesc {
   }
 }
 
+/** What a tab shows about its session beyond being ready. */
+function tabState(tab: QueryTab): string | null {
+  const { running, session } = tab.view()
+  if (session.state === "disconnected") return "disconnected"
+  if (session.state === "connecting") return "connecting"
+  if (session.transactionState === "failed") return "transaction failed"
+  if (session.transactionState === "open") return "transaction open"
+  return running ? "running" : null
+}
+
 /** The active connection, and the actions on its query. Doubles as the window's title bar. */
 export function WorkspaceHeader(props: PaneProps) {
   const { workspace, theme } = props
   const view = () => workspace.activeTab()?.view()
   const saved = () => workspace.activeTab()?.connection.saved
-  const transaction = () => view()?.session.transactionState ?? "idle"
   return (
     <View
       style={{
@@ -79,6 +96,73 @@ export function WorkspaceHeader(props: PaneProps) {
         </Show>
       </View>
       <Show when={view()}>
+        <Show
+          when={!view()!.running}
+          fallback={
+            <ActionButton
+              theme={theme}
+              testId="cancel-button"
+              icon="stop"
+              label="Cancel"
+              hint={formatShortcut("cmd-.")}
+              onClick={() => void workspace.cancel()}
+            />
+          }
+        >
+          <Show when={canExplain(workspace.activeTab()!.connection)}>
+            <ActionButton
+              theme={theme}
+              testId="explain-button"
+              icon="plan"
+              label="Explain"
+              onClick={() => void workspace.explain()}
+            />
+          </Show>
+          <ActionButton
+            theme={theme}
+            testId="run-all-button"
+            label="Run all"
+            hint={formatShortcut("cmd-shift-enter")}
+            onClick={() => void workspace.runAll()}
+          />
+          <ActionButton
+            theme={theme}
+            testId="run-button"
+            kind="primary"
+            icon="play"
+            label="Run"
+            hint={formatShortcut("cmd-enter")}
+            onClick={() => void workspace.runStatement()}
+          />
+        </Show>
+      </Show>
+    </View>
+  )
+}
+
+/** The active tab's commit mode, and what ends its open transaction. */
+function TransactionControls({ workspace, theme }: PaneProps) {
+  const view = () => workspace.activeTab()?.view()
+  const transaction = () => view()?.session.transactionState ?? "idle"
+  return (
+    <Show when={view()}>
+      <View
+        style={{
+          display: "flex",
+          flexDirection: "row",
+          alignItems: "center",
+          height: 34,
+          paddingLeft: 13,
+          gap: 6,
+        }}
+      >
+        <Toggle
+          testId="auto-commit-switch"
+          checked={view()!.session.commitMode === "auto"}
+          onChange={workspace.setAutoCommit}
+          label="Auto-commit"
+          theme={soloTheme(theme())}
+        />
         <Show when={transaction() !== "idle"}>
           <ActionButton
             theme={theme}
@@ -99,38 +183,8 @@ export function WorkspaceHeader(props: PaneProps) {
             />
           </Show>
         </Show>
-        <Show
-          when={!view()!.running}
-          fallback={
-            <ActionButton
-              theme={theme}
-              testId="cancel-button"
-              icon="stop"
-              label="Cancel"
-              hint={formatShortcut("cmd-.")}
-              onClick={() => void workspace.cancel()}
-            />
-          }
-        >
-          <ActionButton
-            theme={theme}
-            testId="run-all-button"
-            label="Run all"
-            hint={formatShortcut("cmd-shift-enter")}
-            onClick={() => void workspace.runAll()}
-          />
-          <ActionButton
-            theme={theme}
-            testId="run-button"
-            kind="primary"
-            icon="play"
-            label="Run"
-            hint={formatShortcut("cmd-enter")}
-            onClick={() => void workspace.runStatement()}
-          />
-        </Show>
-      </Show>
-    </View>
+      </View>
+    </Show>
   )
 }
 
@@ -204,6 +258,20 @@ export function EditorPane(props: PaneProps) {
                 >
                   {`${tab.title} · ${tab.connection.saved.name}`}
                 </Text>
+                <Show when={tabState(tab)}>
+                  <Text
+                    testId={`tab-state-${tab.id}`}
+                    style={{
+                      fontSize: 11,
+                      whiteSpace: "nowrap",
+                      color: /failed|disconnected/.test(tabState(tab)!)
+                        ? theme().danger
+                        : theme().accentText,
+                    }}
+                  >
+                    {tabState(tab)}
+                  </Text>
+                </Show>
               </Button>
               <IconButton
                 theme={theme}
@@ -216,7 +284,7 @@ export function EditorPane(props: PaneProps) {
             </View>
           )}
         </For>
-        <View style={{ paddingLeft: 5 }}>
+        <View style={{ paddingLeft: 5, flexGrow: 1 }}>
           <IconButton
             theme={theme}
             testId="new-query-tab"
@@ -225,6 +293,7 @@ export function EditorPane(props: PaneProps) {
             onClick={() => void workspace.newTab()}
           />
         </View>
+        <TransactionControls {...props} />
       </View>
       <For each={workspace.tabs()}>
         {(tab) => (
@@ -242,7 +311,13 @@ function firstLine(sql: string): string {
   return line.length > 24 ? `${line.slice(0, 24)}…` : line
 }
 
-function Outcome(props: { result: StatementResult; theme: Accessor<ShellTheme> }) {
+function Outcome(props: {
+  result: StatementResult
+  onExport: (format: ExportFormat) => void
+  /** Missing on a read-only connection. */
+  onAnalyze?: (analyze: boolean) => void
+  theme: Accessor<ShellTheme>
+}) {
   const as = <K extends StatementOutcome["kind"]>(kind: K) => {
     const outcome = props.result.outcome()
     return outcome.kind === kind ? (outcome as Extract<StatementOutcome, { kind: K }>) : undefined
@@ -272,10 +347,14 @@ function Outcome(props: { result: StatementResult; theme: Accessor<ShellTheme> }
           } · ${Math.round(as("command")?.durationMs ?? 0)} ms`}
         </Text>
       </Match>
+      <Match when={as("plan")}>
+        <PlanView plan={as("plan")!.plan} onAnalyze={props.onAnalyze} theme={props.theme} />
+      </Match>
       <Match when={as("rows")}>
         <ResultGrid
           rows={as("rows")!.rows}
           durationMs={as("rows")!.durationMs}
+          onExport={props.onExport}
           theme={props.theme}
         />
       </Match>
@@ -354,7 +433,16 @@ export function ResultsPane(props: PaneProps) {
           <For each={tab.view().results}>
             {(result) => (
               <View style={paneStyle(tab.view().activeResult === result)}>
-                <Outcome result={result} theme={props.theme} />
+                <Outcome
+                  result={result}
+                  onExport={(format) => void workspace.exportResult(tab, result, format)}
+                  onAnalyze={
+                    tab.connection.saved.readOnly
+                      ? undefined
+                      : (analyze) => void workspace.analyzePlan(tab, analyze)
+                  }
+                  theme={props.theme}
+                />
               </View>
             )}
           </For>
@@ -414,11 +502,17 @@ export function StatusLine(props: PaneProps) {
       const { saved } = tab.connection
       parts.push(`${saved.label ? `[${saved.label}] ` : ""}${saved.name}`)
       if (saved.readOnly) parts.push("read-only")
-      const { state, transactionState, transactionLost, lastError } = tab.view().session
+      const { exportedRows, running } = tab.view()
+      const { state, commitMode, transactionState, transactionLost, lastError } = tab.view().session
+      if (commitMode === "manual") parts.push("manual commit")
       if (state === "disconnected") {
         parts.push(`Disconnected: ${lastError?.message ?? "connection lost"}`)
         if (transactionLost) parts.push("its open transaction was lost")
-      } else if (tab.view().running) {
+      } else if (state === "connecting") {
+        parts.push("Reconnecting…")
+      } else if (exportedRows !== null) {
+        parts.push(`Exporting, ${exportedRows.toLocaleString("en-US")} rows written`)
+      } else if (running) {
         parts.push("Running…")
       }
       if (transactionState === "open") parts.push("transaction open")

@@ -5,18 +5,22 @@ export interface ShellCommandHandlers {
   onNewQueryTab?: () => void
   onNewDatabaseFile?: () => void
   onOpenDatabaseFile?: () => void
+  onImportConnections?: () => void
   onOpenSettings?: () => void
   onRunStatement?: () => void
   onRunAllStatements?: () => void
+  onExplainStatement?: () => void
   onCancelQuery?: () => void
   onCommitTransaction?: () => void
   onRollbackTransaction?: () => void
+  onOpenHistory?: () => void
   onToggleSidebar?: () => void
   onToggleResults?: () => void
 }
 
 export interface ShellCommandAvailability {
   canRunQuery?: () => boolean
+  canExplainQuery?: () => boolean
   canCancelQuery?: () => boolean
   canManageTransaction?: () => boolean
 }
@@ -92,6 +96,12 @@ export function createAppCommands(
       run: () => (handlers.onOpenDatabaseFile ?? noop)(),
     },
     {
+      id: "file.importConnections",
+      label: "Import PostgreSQL Connections…",
+      menu: "File",
+      run: () => (handlers.onImportConnections ?? noop)(),
+    },
+    {
       id: "file.settings",
       label: "Settings…",
       shortcut: "cmd-,",
@@ -113,6 +123,14 @@ export function createAppCommands(
       menu: "Query",
       enabled: availability.canRunQuery ?? true,
       run: () => (handlers.onRunAllStatements ?? noop)(),
+    },
+    {
+      id: "query.explain",
+      label: "Explain Statement",
+      shortcut: "cmd-shift-e",
+      menu: "Query",
+      enabled: availability.canExplainQuery ?? false,
+      run: () => (handlers.onExplainStatement ?? noop)(),
     },
     {
       id: "query.cancel",
@@ -137,6 +155,13 @@ export function createAppCommands(
       menu: "Query",
       enabled: availability.canManageTransaction ?? false,
       run: () => (handlers.onRollbackTransaction ?? noop)(),
+    },
+    {
+      id: "view.history",
+      label: "Query History…",
+      shortcut: "cmd-shift-h",
+      menu: "View",
+      run: () => (handlers.onOpenHistory ?? noop)(),
     },
     {
       id: "view.toggleSidebar",

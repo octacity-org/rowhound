@@ -1,5 +1,5 @@
 import { createSignal, Show, type Accessor } from "solid-js"
-import type { CellValue } from "@rowhound/driver-api"
+import type { CellValue, ExportFormat } from "@rowhound/driver-api"
 import {
   Button,
   createContextMenu,
@@ -12,17 +12,27 @@ import {
   type DataGridCellEvent,
   type DataGridColumn,
   type DataGridController,
+  type EventPayload,
+  type StyleDesc,
 } from "@solo/solid"
 import { MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
 import { ONE_LINE } from "../ui/controls"
+import { Icon } from "../ui/Icon"
 import { columnWidths, displayCell, rowsAsCsv, viewCell } from "./cells"
 import type { ResultLimits, ResultSet, ResultView } from "./result-set"
 
 const FONT_SIZE = 12
 
+const EXPORT_FORMATS: { id: ExportFormat; label: string }[] = [
+  { id: "csv", label: "Export as CSV…" },
+  { id: "json", label: "Export as JSON…" },
+  { id: "jsonl", label: "Export as JSON Lines…" },
+]
+
 export interface ResultGridProps {
   rows: ResultSet
   durationMs: number
+  onExport: (format: ExportFormat) => void
   theme: Accessor<ShellTheme>
 }
 
@@ -94,6 +104,29 @@ export function ResultGrid(props: ResultGridProps) {
       .finally(() => menu.dispose())
   }
 
+  function openExportMenu(event: EventPayload) {
+    const menu = createContextMenu(EXPORT_FORMATS, (id) => props.onExport(id as ExportFormat))
+    void menu
+      .show(event)
+      .catch((error) => console.error("Failed to open the export menu:", error))
+      .finally(() => menu.dispose())
+  }
+
+  const barButton = (): StyleDesc => ({
+    height: 22,
+    gap: 5,
+    paddingLeft: 8,
+    paddingRight: 8,
+    paddingTop: 0,
+    paddingBottom: 0,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: "transparent",
+    backgroundColor: "transparent",
+    hover: { backgroundColor: props.theme().hoverBg },
+    focusVisible: { borderColor: props.theme().accentText },
+  })
+
   return (
     <View
       style={{
@@ -151,21 +184,21 @@ export function ResultGrid(props: ResultGridProps) {
           {`${describeRows(rows.view(), rows.limits)} · ${Math.round(props.durationMs)} ms`}
         </Text>
         <Button
+          testId="export-button"
+          onClick={openExportMenu}
+          tabIndex={0}
+          style={barButton()}
+        >
+          <Icon name="export" colour={props.theme().textMuted} size={13} />
+          <Text style={{ fontSize: 12, color: props.theme().textMuted }}>Export</Text>
+        </Button>
+        <Button
           testId="freeze-first-column"
           onClick={() => setFrozen((value) => !value)}
           tabIndex={0}
           style={{
-            height: 22,
-            paddingLeft: 8,
-            paddingRight: 8,
-            paddingTop: 0,
-            paddingBottom: 0,
-            borderRadius: 4,
-            borderWidth: 1,
-            borderColor: "transparent",
+            ...barButton(),
             backgroundColor: frozen() ? props.theme().selectedBg : "transparent",
-            hover: { backgroundColor: props.theme().hoverBg },
-            focusVisible: { borderColor: props.theme().accentText },
           }}
         >
           <Text style={{ fontSize: 12, color: props.theme().textMuted }}>

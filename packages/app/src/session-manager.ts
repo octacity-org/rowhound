@@ -33,6 +33,28 @@ export interface ExecuteTabOptions {
   isWrite?: boolean
 }
 
+/**
+ * Statements that manual commit does not start a transaction for: the ones that
+ * control transactions themselves, and the ones a database refuses or ignores
+ * inside a transaction.
+ */
+const NO_IMPLICIT_BEGIN = new RegExp(
+  `^(?:${[
+    "BEGIN|START|COMMIT|END|ROLLBACK|ABORT",
+    "VACUUM|PRAGMA|ATTACH|DETACH",
+    "(?:CREATE|DROP)\\s+(?:DATABASE|TABLESPACE|SUBSCRIPTION)",
+    "ALTER\\s+SYSTEM",
+    "(?:CREATE\\s+(?:UNIQUE\\s+)?|DROP\\s+)INDEX\\s+CONCURRENTLY",
+    "REINDEX\\b.*\\b(?:CONCURRENTLY|DATABASE|SYSTEM)",
+  ].join("|")})\\b`,
+  "is",
+)
+
+function startsTransaction(sql: string): boolean {
+  const statement = sql.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, "")
+  return !NO_IMPLICIT_BEGIN.test(statement)
+}
+
 interface InternalTabRecord {
   tabId: string
   title: string
@@ -127,15 +149,22 @@ export class TabSessionManager {
     rec.state = "running"
     rec.lastError = null
     try {
-      if (rec.commitMode === "manual" && rec.transactionState === "idle") {
+      if (
+        rec.commitMode === "manual" &&
+        rec.transactionState === "idle" &&
+        startsTransaction(sql)
+      ) {
         await (await rec.session.execute("BEGIN")).rowsAffected()
         rec.transactionState = (await rec.session.transaction()) ?? "open"
       }
 
-      const rawHandle = await rec.session.execute(sql, params)
+      const { session } = rec
+      const rawHandle = await session.execute(sql, params)
       // Wrap handle operations so running state (counted per tab), transaction state
       // (including failed), hasUncommittedWrite, and connection-lost transitions reflect actual execution.
       const wrap = <T>(op: () => Promise<T>): Promise<T> => {
+        // A handle from before a reconnect says nothing about the new session.
+        if (rec.session !== session) return op()
         rec.inFlightOps += 1
         if (rec.state !== "disconnected") {
           rec.state = "running"
@@ -296,6 +325,7 @@ export class TabSessionManager {
 
   async reconnectTab(tabId: string): Promise<TabSessionSnapshot> {
     const rec = this.requireTab(tabId)
+    rec.state = "connecting"
     if (rec.closingPromise) {
       await rec.closingPromise
       rec.closingPromise = null
@@ -304,7 +334,6 @@ export class TabSessionManager {
       await rec.session.close().catch(() => undefined)
       rec.session = null
     }
-    rec.state = "connecting"
     try {
       const session = await this.connection.openSession()
       rec.session = session

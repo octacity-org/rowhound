@@ -141,6 +141,34 @@ describe("result set (#24)", () => {
     expect(result.view()).toMatchObject({ rowCount: 500, state: "closed", error: null })
   })
 
+  test("hands over its rows for an export, and then fetches no more itself", async () => {
+    const partial = createResultSet(COLUMNS, fakeQuery(1200))
+    await partial.fetchPage()
+    const taken = await partial.takeForExport()
+    expect(taken).toMatchObject({ columns: COLUMNS, complete: false })
+    expect(taken.rows.length).toBe(500)
+    expect(partial.view().state).toBe("closed")
+    // The rest of the rows went into the first export.
+    await expect(partial.takeForExport()).rejects.toThrow("Run the query again")
+
+    const complete = createResultSet(COLUMNS, fakeQuery(3))
+    await complete.fetchPage()
+    for (let i = 0; i < 2; i++) {
+      expect(await complete.takeForExport()).toMatchObject({ complete: true })
+    }
+    expect(complete.view().state).toBe("complete")
+  })
+
+  test("an export of a result cut off at the row limit misses no row", async () => {
+    const query = fakeQuery(5000)
+    const result = createResultSet(COLUMNS, query, { rows: 700, bytes: 1e9 })
+    await scrollToEnd(result)
+    const { rows, complete } = await result.takeForExport()
+    const next = await query.fetch(1)
+    expect(complete).toBe(false)
+    expect(next![0]).toEqual(row(rows.length))
+  })
+
   test("copies a row as JSON, keeping types and duplicate column names", async () => {
     const pages: Row[][] = [[[{ kind: "integer", value: 1 }, { kind: "null" }]]]
     const result = createResultSet(

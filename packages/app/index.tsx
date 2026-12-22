@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js"
-import { createSystemAppearance, render, showAlert } from "@solo/solid"
+import { join } from "node:path"
+import { appPaths, createSystemAppearance, render, selectSavePath, showAlert } from "@solo/solid"
 import type { WorkerLike } from "@rowhound/driver-api"
 import { postgresDriver } from "@rowhound/driver-postgres"
 import { sqliteDriver } from "@rowhound/driver-sqlite"
@@ -15,6 +16,7 @@ import {
   type ConnectionManagerActions,
 } from "./src/connections/ConnectionManager"
 import { createConnectionStore, type SavedConnection } from "./src/connections/store"
+import { openQueryHistory, type QueryHistoryStore } from "./src/history"
 import { SettingsDialog } from "./src/settings/SettingsDialog"
 import {
   createSettingsStore,
@@ -25,7 +27,8 @@ import {
 import { AppShell } from "./src/shell/AppShell"
 import { connectionHex, getShellTheme, mixColours } from "./src/shell/theme"
 import { Welcome } from "./src/shell/Welcome"
-import { createWorkspace } from "./src/workspace/workspace"
+import { HistoryDialog } from "./src/workspace/HistoryDialog"
+import { canExplain, createWorkspace } from "./src/workspace/workspace"
 import {
   EditorPane,
   ResultsPane,
@@ -49,6 +52,9 @@ function createWorkerForDriver(driverId: string): WorkerLike | undefined {
   return undefined
 }
 
+/** Asks about open transactions before the window closes. Set once the app has its workspace. */
+let confirmQuit = async () => true
+
 function RowhoundApp() {
   const store = createConnectionStore()
   const [connections, setConnections] = createSignal<SavedConnection[]>([])
@@ -70,13 +76,27 @@ function RowhoundApp() {
   }
   const [settingsOpen, setSettingsOpen] = createSignal(false)
 
+  const historyPath = join(appPaths().data, "history.sqlite")
+  let historyStore: QueryHistoryStore | undefined
+  /** Opened, and migrated, on startup. After a failure the next use tries again and reports why. */
+  const history = () => (historyStore ??= openQueryHistory(historyPath))
+  try {
+    history()
+  } catch (error) {
+    console.error("Failed to open history.sqlite:", error)
+  }
+  const [historyOpen, setHistoryOpen] = createSignal(false)
+
   const workspace = createWorkspace({
     drivers: DRIVERS,
     loadSecrets: store.loadSecrets,
     createWorker: createWorkerForDriver,
     resultLimits: () => resultLimits(settings),
+    recordHistory: (entry) => history().record(entry),
+    selectSavePath: (suggestedName) => selectSavePath({ suggestedName }),
     ask: (options) => showAlert({ ...options, level: "warning" }),
   })
+  confirmQuit = workspace.confirmQuit
   const appearance = createSystemAppearance()
   const theme = () => getShellTheme(appearance())
   let connectionActions: ConnectionManagerActions | undefined
@@ -92,16 +112,23 @@ function RowhoundApp() {
         onNewConnection: () => connectionActions?.newConnection(),
         onNewDatabaseFile: () => connectionActions?.newDatabaseFile(),
         onOpenDatabaseFile: () => connectionActions?.openDatabaseFiles(),
+        onImportConnections: () => connectionActions?.importConnections(),
         onOpenSettings: () => setSettingsOpen(true),
+        onOpenHistory: () => setHistoryOpen(true),
         onNewQueryTab: () => void workspace.newTab(),
         onRunStatement: () => void workspace.runStatement(),
         onRunAllStatements: () => void workspace.runAll(),
+        onExplainStatement: () => void workspace.explain(),
         onCancelQuery: () => void workspace.cancel(),
         onCommitTransaction: () => void workspace.commit(),
         onRollbackTransaction: () => void workspace.rollback(),
       }}
       availability={{
         canRunQuery: () => workspace.activeTab()?.view().running === false,
+        canExplainQuery: () => {
+          const tab = workspace.activeTab()
+          return Boolean(tab && canExplain(tab.connection) && !tab.view().running)
+        },
         canCancelQuery: () => workspace.activeTab()?.view().running === true,
         canManageTransaction: () => {
           const view = workspace.activeTab()?.view()
@@ -142,28 +169,46 @@ function RowhoundApp() {
       results={<ResultsPane workspace={workspace} theme={theme} />}
       status={<StatusLine workspace={workspace} theme={theme} />}
       dialogs={
-        <SettingsDialog
-          open={settingsOpen()}
-          settings={settings}
-          onSave={(next) => {
-            settingsStore.save(next)
-            settings = next
-          }}
-          onClose={() => setSettingsOpen(false)}
-          theme={theme}
-        />
+        <>
+          <SettingsDialog
+            open={settingsOpen()}
+            settings={settings}
+            onSave={(next) => {
+              settingsStore.save(next)
+              settings = next
+            }}
+            onClose={() => setSettingsOpen(false)}
+            theme={theme}
+          />
+          <HistoryDialog
+            open={historyOpen()}
+            search={(query) => history().search({ query })}
+            connectionName={(id) => connections().find((saved) => saved.id === id)?.name}
+            onOpen={(entry) => {
+              setHistoryOpen(false)
+              const saved = connections().find(({ id }) => id === entry.connectionId)
+              void workspace.editQuery(entry.sql, saved)
+            }}
+            onClose={() => setHistoryOpen(false)}
+            theme={theme}
+          />
+        </>
       }
     />
   )
 }
 
-render(() => <RowhoundApp />, {
+const root = render(() => <RowhoundApp />, {
   appId: "org.octacity.rowhound",
   title: "Rowhound",
   width: 1200,
   height: 800,
   minWidth: 760,
   minHeight: 480,
+  // Solo does not call this for Cmd+Q; the databases then roll open transactions back.
+  async onCloseRequest() {
+    if (await confirmQuit()) root.closeWindow()
+  },
   // The app draws its own title bar on macOS. Elsewhere this would remove the window's buttons.
   ...(process.platform === "darwin"
     ? { titlebarTransparent: true, appOwnsTitlebarDrag: true, trafficLightX: 16, trafficLightY: 16 }

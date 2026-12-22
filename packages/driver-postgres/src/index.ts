@@ -196,12 +196,16 @@ export function buildPostgresOptions(
     connection,
   }
 
-  if (config.socketDir?.trim()) {
-    pgOptions.path = config.socketDir.trim()
+  const configuredPort = config.port ? Number(config.port) : 5432
+  const port =
+    Number.isFinite(configuredPort) && configuredPort > 0 ? Math.floor(configuredPort) : 5432
+  const socketDir = config.socketDir?.trim()
+  if (socketDir) {
+    // PostgreSQL names the socket file after the port.
+    pgOptions.path = `${socketDir.replace(/\/+$/, "")}/.s.PGSQL.${port}`
   } else {
     pgOptions.host = config.host?.trim() || "localhost"
-    const port = config.port ? Number(config.port) : 5432
-    pgOptions.port = Number.isFinite(port) && port > 0 ? Math.floor(port) : 5432
+    pgOptions.port = port
   }
 
   if (Number.isFinite(connectTimeout) && connectTimeout >= 0) {

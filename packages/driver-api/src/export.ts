@@ -4,10 +4,19 @@ import type { CellValue, Column, QueryHandle, Row } from "./types.ts"
 
 export type ExportFormat = "csv" | "json" | "jsonl"
 
+export interface FetchedRows {
+  columns: Column[]
+  rows: Row[]
+  /** Whether these are all the rows; the query is then not read. */
+  complete: boolean
+}
+
 export interface ExportOptions {
   format: ExportFormat
   destinationPath: string
   batchSize?: number
+  /** Rows the caller took from the query before, written ahead of the rest. */
+  fetched?: FetchedRows
   onProgress?: (rowsWritten: number) => void
 }
 
@@ -108,12 +117,21 @@ function closeStream(stream: ReturnType<typeof createWriteStream>): Promise<void
 }
 
 export async function exportQueryHandle(
-  handle: QueryHandle,
+  handle: QueryHandle | null,
   options: ExportOptions,
   shouldCancel?: () => boolean,
 ): Promise<ExportResult> {
-  const columns = await handle.columns()
+  const { fetched } = options
+  const columns = fetched?.columns ?? (await handle?.columns()) ?? []
   const batchSize = Math.max(1, options.batchSize ?? 1000)
+  const remaining = fetched?.complete ? null : handle
+  let fetchedOffset = 0
+  const nextRows = async (): Promise<Row[] | null> => {
+    if (fetched && fetchedOffset < fetched.rows.length) {
+      return fetched.rows.slice(fetchedOffset, (fetchedOffset += batchSize))
+    }
+    return remaining ? remaining.fetch(batchSize) : null
+  }
   const tmpPath = join(
     dirname(options.destinationPath),
     `.rowhound-export-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`,
@@ -142,7 +160,7 @@ export async function exportQueryHandle(
         throw { kind: "cancelled", message: "Export cancelled" }
       }
 
-      const rows = await handle.fetch(batchSize)
+      const rows = await nextRows()
       if (rows === null || rows.length === 0) break
 
       let chunk = ""
@@ -178,10 +196,13 @@ export async function exportQueryHandle(
       format: options.format,
     }
   } catch (error) {
-    await new Promise<void>((resolve) => {
-      stream.once("close", resolve)
-      stream.destroy()
-    })
+    // A stream that failed to open the file has already closed itself.
+    if (!stream.closed) {
+      await new Promise<void>((resolve) => {
+        stream.once("close", resolve)
+        stream.destroy()
+      })
+    }
     rmSync(tmpPath, { force: true })
     throw error
   }

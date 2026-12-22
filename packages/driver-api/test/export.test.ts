@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import {
   DriverConnection,
   encodeValue,
@@ -200,6 +200,68 @@ describe("Worker-side streaming export (#26)", () => {
       empty: null,
     })
 
+    await conn.close()
+  })
+
+  test("writes the rows already fetched before the rest", async () => {
+    const outPath = makeTempPath("rest.jsonl")
+    const conn = new DriverConnection({
+      createWorker: () => createInMemoryWorker(createExportTestDriver(5)),
+      config: {},
+      secrets: {},
+    })
+    const session = await conn.openSession()
+    const ids = () =>
+      readFileSync(outPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line).id)
+
+    const query = await session.execute("SELECT * FROM t")
+    const columns = await query.columns()
+    const rows = (await query.fetch(2))!
+    const partial = await query.export({
+      format: "jsonl",
+      destinationPath: outPath,
+      fetched: { columns, rows, complete: false },
+    })
+    expect(partial.rowsWritten).toBe(5)
+    expect(ids()).toEqual([1, 2, 3, 4, 5])
+
+    // A complete result no longer needs its query, which the Worker has forgotten.
+    const complete = await query.export({
+      format: "jsonl",
+      destinationPath: outPath,
+      fetched: { columns, rows, complete: true },
+    })
+    expect(complete.rowsWritten).toBe(2)
+    expect(ids()).toEqual([1, 2])
+    await conn.close()
+  })
+
+  test("cancelling an export keeps the session of a driver without cancel", async () => {
+    const outPath = makeTempPath("cancelled.csv")
+    let workers = 0
+    const conn = new DriverConnection({
+      createWorker: () => {
+        workers++
+        return createInMemoryWorker(createExportTestDriver(Infinity))
+      },
+      config: {},
+      secrets: {},
+    })
+    const session = await conn.openSession()
+    const query = await session.execute("SELECT * FROM t")
+    let cancelling: Promise<void> | undefined
+    const exporting = query.export({
+      format: "csv",
+      destinationPath: outPath,
+      onProgress: () => (cancelling ??= query.cancel()),
+    })
+    await expect(exporting).rejects.toMatchObject({ kind: "cancelled" })
+    await cancelling
+    expect(workers).toBe(1)
+    expect(readdirSync(dirname(outPath))).toEqual([])
     await conn.close()
   })
 

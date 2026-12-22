@@ -1,22 +1,44 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { flush } from "solid-js"
-import type { Driver, QueryHandle, Row } from "@rowhound/driver-api"
+import { encodeValue, type Driver, type QueryHandle, type Row } from "@rowhound/driver-api"
 import type { DataGridProps } from "@solo/solid"
 import type { SavedConnection } from "../src/connections/store"
 import { DEFAULT_RESULT_LIMITS } from "../src/results/result-set"
 import { getShellTheme } from "../src/shell/theme"
 import { createWorkspace, type Workspace } from "../src/workspace/workspace"
-import { EditorPane, ResultsPane, SchemaPane, StatusLine } from "../src/workspace/WorkspaceView"
+import {
+  EditorPane,
+  ResultsPane,
+  SchemaPane,
+  StatusLine,
+  WorkspaceHeader,
+} from "../src/workspace/WorkspaceView"
 import { findByTestId, mountApp, subtreeText, type TestMockRenderer } from "./test-renderer"
 
 /** The props of the grid created last: the mock renderer cannot send native events. */
 const grid = vi.hoisted(() => ({ props: null as DataGridProps | null }))
+/** Every button's latest click handler, by test id. */
+const clicks = vi.hoisted(() => new Map<string, () => void>())
+/** The context menu created last. */
+const menu = vi.hoisted(() => ({
+  labels: [] as string[],
+  select: (_id: string) => {},
+}))
 
 vi.mock("@solo/solid", async (original) => {
   const solo = await original<typeof import("@solo/solid")>()
   return {
     ...solo,
     measureText: (texts: string[]) => texts.map((text) => text.length * 7),
+    createContextMenu: (items: { id: string; label: string }[], select: (id: string) => void) => {
+      menu.labels = items.map((item) => item.label)
+      menu.select = select
+      return { show: async () => null, dismiss() {}, dispose() {} }
+    },
+    Button: (props: Parameters<typeof solo.Button>[0]) => {
+      if (props.testId) clicks.set(props.testId, () => props.onClick?.({} as never))
+      return solo.Button(props)
+    },
     DataGrid: (props: DataGridProps) => {
       grid.props = props
       return solo.DataGrid(props)
@@ -25,6 +47,23 @@ vi.mock("@solo/solid", async (original) => {
 })
 
 function query(sql: string): QueryHandle {
+  executed.push(sql)
+  if (sql.startsWith("EXPLAIN")) {
+    let rows: Row[] | null = planRows(sql.includes("ANALYZE"))
+    return {
+      async columns() {
+        const position = sql.indexOf("BAD") + 1
+        if (position > 0) throw { kind: "syntax", message: "syntax error at BAD", position }
+        return [{ name: "QUERY PLAN", type: "json" }]
+      },
+      async fetch() {
+        const page = rows
+        rows = null
+        return page
+      },
+      rowsAffected: async () => null,
+    }
+  }
   const total = Number(/^SELECT (\d+)/.exec(sql)?.[1] ?? 0)
   let next = 0
   return {
@@ -42,6 +81,32 @@ function query(sql: string): QueryHandle {
   }
 }
 
+let transactionState: "idle" | "open" | "failed" = "idle"
+let savePaths: string[] = []
+let executed: string[] = []
+let questions: string[] = []
+let answer = 0
+
+function planRows(analyzed: boolean): Row[] {
+  const actual = (ms: number, rows: number) =>
+    analyzed ? { "Actual Total Time": ms, "Actual Rows": rows, "Actual Loops": 1 } : {}
+  const scan = {
+    "Node Type": "Seq Scan",
+    "Relation Name": "orders",
+    Alias: "o",
+    "Total Cost": 90,
+    "Plan Rows": 5000,
+    ...actual(30, 5000),
+  }
+  const plan = [
+    {
+      Plan: { "Node Type": "Sort", "Total Cost": 125, "Plan Rows": 500, ...actual(40, 480), Plans: [scan] },
+      ...(analyzed ? { "Planning Time": 0.45, "Execution Time": 40.8 } : {}),
+    },
+  ]
+  return [[encodeValue(plan)]]
+}
+
 const driver: Driver = {
   id: "fake",
   displayName: "Fake",
@@ -55,7 +120,7 @@ const driver: Driver = {
         describe: async () => ({ columns: [], indexes: [], constraints: [] }),
       },
       execute: (sql) => query(sql),
-      transaction: async () => "idle",
+      transaction: async () => transactionState,
       close: async () => {},
     }
   },
@@ -101,17 +166,31 @@ describe("workspace panes", () => {
   }
 
   beforeEach(async () => {
+    transactionState = "idle"
+    savePaths = []
+    executed = []
+    questions = []
+    answer = 0
     const createWorker = await createInProcessWorker()
     workspace = createWorkspace({
-      drivers: [driver],
+      drivers: [driver, { ...driver, id: "postgres" }],
       loadSecrets: async () => ({}),
       createWorker: createWorker as never,
       resultLimits: () => DEFAULT_RESULT_LIMITS,
-      ask: async () => 0,
+      recordHistory: () => {},
+      selectSavePath: async (name) => {
+        savePaths.push(name)
+        return null
+      },
+      ask: async ({ message }) => {
+        questions.push(message)
+        return answer
+      },
     })
     const theme = () => getShellTheme("dark")
     root = mountApp(() => (
       <>
+        <WorkspaceHeader workspace={workspace} theme={theme} />
         <SchemaPane workspace={workspace} theme={theme} />
         <EditorPane workspace={workspace} theme={theme} />
         <ResultsPane workspace={workspace} theme={theme} />
@@ -169,6 +248,105 @@ describe("workspace panes", () => {
     expect(findByTestId(root.renderer, "cell-viewer-text")).toBeUndefined()
     grid.props!.onCellDoubleClick!({ row: 7, column: 0, x: 0, y: 0 })
     expect(findByTestId(root.renderer, "cell-viewer-text")?.customProps.value).toBe("7")
+  })
+
+  test("the export button offers the formats, and asks where to save", async () => {
+    await workspace.connect(saved)
+    await run("SELECT 20")
+    clicks.get("export-button")!()
+    expect(menu.labels).toEqual(["Export as CSV…", "Export as JSON…", "Export as JSON Lines…"])
+    menu.select("jsonl")
+    await vi.waitFor(() => expect(savePaths).toEqual(["Query 1.jsonl"]))
+  })
+
+  describe("query plan (#27)", () => {
+    const planOutcome = () => workspace.activeTab()!.view().results[0]!.outcome()
+    async function explain(sql: string) {
+      const { highlighter, editor } = workspace.activeTab()!
+      highlighter.edit([{ start: 0, end: highlighter.document.text.length, text: sql }])
+      // The mock renderer has no caret.
+      if (editor) editor.getSelections = () => [{ anchor: 0, head: 0 }]
+      await workspace.explain()
+      flush()
+    }
+
+    test("only PostgreSQL connections offer it", async () => {
+      await workspace.connect(saved)
+      flush()
+      expect(findByTestId(root.renderer, "explain-button")).toBeUndefined()
+      await workspace.connect({ ...saved, id: "pg", driverId: "postgres" })
+      flush()
+      expect(findByTestId(root.renderer, "explain-button")).toBeDefined()
+    })
+
+    test("shows the tree with costs, and runs the query only once ANALYZE is on", async () => {
+      await workspace.connect({ ...saved, driverId: "postgres" })
+      await explain("SELECT 1")
+      expect(executed).toEqual(["EXPLAIN (FORMAT JSON) SELECT 1"])
+      expect(text("plan-node-0")).toContain("Sort")
+      expect(text("plan-node-1")).toContain("Seq Scan on orders o")
+      expect(text("plan-node-1")).toContain("90")
+      expect(text("plan-node-1")).toContain("5,000")
+      expect(text("plan-summary")).toBe("Estimates only, the query did not run")
+      expect(findByTestId(root.renderer, "plan-slowest-1")).toBeDefined()
+      expect(findByTestId(root.renderer, "plan-slowest-0")).toBeUndefined()
+
+      await workspace.analyzePlan(workspace.activeTab()!, true)
+      flush()
+      expect(executed[1]).toBe("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT 1")
+      expect(text("plan-node-1")).toContain("30.0 ms")
+      expect(text("plan-summary")).toBe("Planning 0.5 ms · Execution 40.8 ms")
+      expect(questions).toEqual([])
+    })
+
+    test("asks before ANALYZE runs a statement that writes", async () => {
+      await workspace.connect({ ...saved, driverId: "postgres" })
+      await explain("DELETE FROM t")
+      executed = []
+      answer = 1
+      await workspace.analyzePlan(workspace.activeTab()!, true)
+      expect(questions).toEqual(["Run this on Fake DB?"])
+      expect(executed).toEqual([])
+      expect(planOutcome().kind).toBe("plan")
+      answer = 0
+      await workspace.analyzePlan(workspace.activeTab()!, true)
+      expect(executed).toEqual(["EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) DELETE FROM t"])
+    })
+
+    test("a read-only connection has no ANALYZE", async () => {
+      await workspace.connect({ ...saved, driverId: "postgres", readOnly: true })
+      await explain("SELECT 1")
+      expect(findByTestId(root.renderer, "plan-tree")).toBeDefined()
+      expect(findByTestId(root.renderer, "analyze-switch")).toBeUndefined()
+    })
+
+    test("an error points into the statement, not into the EXPLAIN before it", async () => {
+      await workspace.connect({ ...saved, driverId: "postgres" })
+      await explain("BAD")
+      expect(text("result-error")).toBe("syntax error at BAD (line 1, column 1)")
+    })
+  })
+
+  test("a tab shows its open and failed transactions", async () => {
+    await workspace.connect(saved)
+    transactionState = "open"
+    await run("SELECT 1")
+    expect(text("tab-state-tab-1")).toBe("transaction open")
+    transactionState = "failed"
+    await run("SELECT 1")
+    expect(text("tab-state-tab-1")).toBe("transaction failed")
+    transactionState = "idle"
+    await run("SELECT 1")
+    expect(findByTestId(root.renderer, "tab-state-tab-1")).toBeUndefined()
+  })
+
+  test("the auto-commit switch changes the tab's mode", async () => {
+    await workspace.connect(saved)
+    flush()
+    expect(findByTestId(root.renderer, "auto-commit-switch")).toBeDefined()
+    workspace.setAutoCommit(false)
+    flush()
+    expect(text("status-text")).toBe("Fake DB · manual commit")
   })
 
   test("shows a tab per statement, and an error with its position", async () => {

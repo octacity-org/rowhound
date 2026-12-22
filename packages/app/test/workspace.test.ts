@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { WorkerLike } from "@rowhound/driver-api"
 import { sqliteDriver } from "@rowhound/driver-sqlite"
 import type { SavedConnection } from "../src/connections/store"
+import type { QueryHistoryInput } from "../src/history"
 import { DEFAULT_RESULT_LIMITS, type ResultLimits } from "../src/results/result-set"
 import { createWorkspace, type AskOptions, type Workspace } from "../src/workspace/workspace"
 
@@ -16,6 +17,9 @@ let workspace: Workspace
 let questions: AskOptions[]
 let answer: string
 let resultLimits: ResultLimits
+let savePath: string | null
+let history: QueryHistoryInput[]
+let recordHistory: (entry: QueryHistoryInput) => void
 
 function saved(overrides: Partial<SavedConnection> = {}): SavedConnection {
   return {
@@ -47,11 +51,17 @@ beforeEach(() => {
   questions = []
   answer = ""
   resultLimits = DEFAULT_RESULT_LIMITS
+  savePath = join(dir, "out", "result")
+  mkdirSync(join(dir, "out"))
+  history = []
+  recordHistory = (entry) => history.push(entry)
   workspace = createWorkspace({
     drivers: [sqliteDriver],
     loadSecrets: async () => ({}),
     createWorker: () => new Worker(sqliteWorkerUrl) as unknown as WorkerLike,
     resultLimits: () => resultLimits,
+    recordHistory: (entry) => recordHistory(entry),
+    selectSavePath: async () => savePath,
     async ask(options) {
       questions.push(options)
       return options.buttons.indexOf(answer)
@@ -228,6 +238,136 @@ describe("running statements", () => {
   })
 })
 
+describe("history (#25)", () => {
+  const many = (rows: number) =>
+    `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ${rows}) SELECT x FROM n`
+
+  test("records every statement that ran, with its outcome", async () => {
+    await workspace.connect(saved())
+    const before = Date.now()
+    await run("SELECT * FROM t; UPDATE t SET name = 'b'; SELECT * FROM nope; SELECT 2")
+    expect(history).toMatchObject([
+      { connectionId: "c1", sql: "SELECT * FROM t", rowCount: 2, status: "ok" },
+      { connectionId: "c1", sql: "UPDATE t SET name = 'b'", rowCount: 2, status: "ok" },
+      { connectionId: "c1", sql: "SELECT * FROM nope", rowCount: null, status: "error" },
+    ])
+    const startedAt = Date.parse(history[0]!.startedAt)
+    expect(startedAt).toBeGreaterThanOrEqual(before)
+    expect(startedAt).toBeLessThanOrEqual(Date.now())
+    expect(history[0]!.durationMs).toBeGreaterThan(0)
+  })
+
+  test("leaves out the row count while more rows may come", async () => {
+    await workspace.connect(saved())
+    await run(many(2000))
+    expect(history).toMatchObject([{ rowCount: null, status: "ok" }])
+  })
+
+  test("records a cancelled statement as cancelled", async () => {
+    await workspace.connect(saved())
+    const running = run(many(1e12).replace("SELECT x FROM n", "SELECT count(*) FROM n"))
+    await Bun.sleep(100)
+    await workspace.cancel()
+    await running
+    expect(history).toMatchObject([{ rowCount: null, status: "cancelled" }])
+  })
+
+  test("a history that cannot be written does not fail the query, and says so", async () => {
+    await workspace.connect(saved())
+    recordHistory = () => {
+      throw new Error("disk full")
+    }
+    expect((await run("SELECT 1"))[0]!.outcome().kind).toBe("rows")
+    expect(workspace.notice()).toBe("The query history could not be saved: disk full")
+  })
+
+  test("reopens text in the empty tab, then in a new one, without running it", async () => {
+    await workspace.connect(saved())
+    await workspace.editQuery("DELETE FROM t")
+    await workspace.editQuery("DROP TABLE t")
+    expect(workspace.tabs().map((tab) => tab.highlighter.document.text)).toEqual([
+      "DELETE FROM t",
+      "DROP TABLE t",
+    ])
+    expect(workspace.activeTab()!.view().results).toEqual([])
+    expect(history).toEqual([])
+  })
+
+  test("reopens text on the connection it ran on", async () => {
+    await workspace.editQuery("SELECT 1")
+    expect(workspace.notice()).toBe("Connect to a database first")
+    await workspace.connect(saved())
+    await workspace.editQuery("SELECT 2", saved({ id: "c2", name: "Other" }))
+    const tab = workspace.activeTab()!
+    expect(tab.connection.saved.id).toBe("c2")
+    expect(tab.highlighter.document.text).toBe("SELECT 2")
+    // A failed connection leaves the text out of the other connections' tabs.
+    const broken = saved({ id: "c3", config: { path: join(dir, "missing", "x.sqlite") } })
+    await workspace.editQuery("SELECT 3", broken)
+    expect(workspace.tabs().length).toBe(2)
+  })
+})
+
+describe("export (#26)", () => {
+  const numbers = (rows: number) =>
+    `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ${rows}) SELECT x FROM n`
+
+  test("writes every row, also those the grid did not load", async () => {
+    await workspace.connect(saved())
+    const [result] = await run(numbers(2000))
+    await workspace.exportResult(workspace.activeTab()!, result!, "csv")
+    const lines = readFileSync(savePath!, "utf8").trimEnd().split("\r\n")
+    expect(lines).toEqual(["x", ...Array.from({ length: 2000 }, (_, i) => String(i + 1))])
+    expect(workspace.notice()).toBe(`Exported 2,000 rows to ${savePath}`)
+    expect(workspace.activeTab()!.view()).toMatchObject({ running: false, exportedRows: null })
+  })
+
+  test("writes a complete result again, after other statements ran", async () => {
+    await workspace.connect(saved())
+    const [first] = await run("SELECT * FROM t; DELETE FROM t")
+    await workspace.exportResult(workspace.activeTab()!, first!, "json")
+    await workspace.exportResult(workspace.activeTab()!, first!, "json")
+    expect(JSON.parse(readFileSync(savePath!, "utf8"))).toEqual([
+      { id: 1, name: "a" },
+      { id: 2, name: null },
+    ])
+  })
+
+  test("does nothing when no file is chosen", async () => {
+    await workspace.connect(saved())
+    const [result] = await run(numbers(2000))
+    savePath = null
+    await workspace.exportResult(workspace.activeTab()!, result!, "csv")
+    const outcome = result!.outcome()
+    expect(outcome.kind === "rows" && outcome.rows.view().state).toBe("partial")
+  })
+
+  test("cancelling leaves no file and keeps the open transaction", async () => {
+    await workspace.connect(saved())
+    const results = await run(`BEGIN; DELETE FROM t; ${numbers(1e12)}`)
+    const tab = workspace.activeTab()!
+    const exporting = workspace.exportResult(tab, results[2]!, "csv")
+    await Bun.sleep(200)
+    expect(tab.view().running).toBe(true)
+    expect(tab.view().exportedRows).toBeGreaterThan(500)
+    await workspace.cancel()
+    await exporting
+    expect(workspace.notice()).toBe("Export cancelled")
+    expect(existsSync(savePath!)).toBe(false)
+    expect(readdirSync(join(dir, "out"))).toEqual([])
+    expect(tab.view().session.transactionState).toBe("open")
+  })
+
+  test("says why an export failed", async () => {
+    await workspace.connect(saved())
+    const [result] = await run("SELECT * FROM t")
+    savePath = join(dir, "missing", "result")
+    await workspace.exportResult(workspace.activeTab()!, result!, "csv")
+    expect(workspace.notice()).toContain("Export failed: ")
+    expect(workspace.activeTab()!.view().running).toBe(false)
+  })
+})
+
 describe("transactions", () => {
   test("commits and rolls back the active tab", async () => {
     await workspace.connect(saved())
@@ -239,6 +379,75 @@ describe("transactions", () => {
     const [result] = await run("SELECT id FROM t")
     const outcome = result!.outcome()
     expect(outcome.kind === "rows" && outcome.rows.rows.length).toBe(1)
+  })
+
+  const states = () => workspace.tabs().map((tab) => tab.view().session.transactionState)
+
+  test("manual commit starts a transaction before the first statement", async () => {
+    await workspace.connect(saved())
+    workspace.setAutoCommit(false)
+    await run("DELETE FROM t")
+    expect(states()).toEqual(["open"])
+    await workspace.rollback()
+    const [result] = await run("SELECT id FROM t")
+    const outcome = result!.outcome()
+    expect(outcome.kind === "rows" && outcome.rows.rows.length).toBe(2)
+    expect(states()).toEqual(["open"])
+    // The open transaction waits for a decision; only the next statement commits itself.
+    workspace.setAutoCommit(true)
+    expect(states()).toEqual(["open"])
+    await workspace.commit()
+    await run("DELETE FROM t")
+    expect(states()).toEqual(["idle"])
+  })
+
+  test("manual commit leaves the script's own transaction control and VACUUM alone", async () => {
+    await workspace.connect(saved())
+    workspace.setAutoCommit(false)
+    const kinds = async (sql: string) => (await run(sql)).map((r) => r.outcome().kind)
+    expect(await kinds("-- start\nBEGIN; DELETE FROM t; COMMIT")).toEqual([
+      "command",
+      "command",
+      "command",
+    ])
+    expect(await kinds("/* tidy */ VACUUM; PRAGMA foreign_keys = ON")).not.toContain("error")
+    expect(states()).toEqual(["idle"])
+  })
+
+  test("closing the window asks about every open transaction before ending any", async () => {
+    await workspace.connect(saved())
+    expect(await workspace.confirmQuit()).toBe(true)
+    expect(questions).toEqual([])
+    await run("BEGIN; DELETE FROM t WHERE id = 1")
+    await workspace.newTab()
+    await run("BEGIN; SELECT * FROM t")
+
+    answer = "Cancel"
+    expect(await workspace.confirmQuit()).toBe(false)
+    expect(questions.length).toBe(1)
+    expect(states()).toEqual(["open", "open"])
+
+    answer = "Roll back"
+    expect(await workspace.confirmQuit()).toBe(true)
+    expect(questions.map((question) => question.message)).toEqual([
+      "Query 1 has an open transaction",
+      "Query 1 has an open transaction",
+      "Query 2 has an open transaction",
+    ])
+    expect(states()).toEqual(["idle", "idle"])
+  })
+
+  test("closing the window waits for a running statement in a transaction", async () => {
+    await workspace.connect(saved())
+    await run("BEGIN")
+    const running = run(
+      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n",
+    )
+    await Bun.sleep(50)
+    expect(await workspace.confirmQuit()).toBe(false)
+    expect(workspace.notice()).toContain("is running a query")
+    await workspace.cancel()
+    await running
   })
 
   test("closing a tab with an open transaction asks what to do with it", async () => {

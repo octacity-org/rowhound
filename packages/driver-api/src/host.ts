@@ -25,6 +25,8 @@ import {
 } from "./types.ts"
 
 export const DEFAULT_MAX_SESSIONS = 8
+/** How long a cancelled export may take to stop between two batches. */
+const EXPORT_CANCEL_WAIT_MS = 1000
 
 export interface DriverConnectionOptions {
   createWorker: () => WorkerLike
@@ -59,6 +61,7 @@ export class DriverSession {
   private worker: WorkerLike | null = null
   private nextRequestId = 1
   private readonly pending = new Map<number, PendingRequest>()
+  private readonly exporting = new Set<number>()
   private supportsCancel = false
   private closed = false
   private lost = false
@@ -198,6 +201,7 @@ export class DriverSession {
         return res.rows
       },
       export: async (options: ExportOptions): Promise<ExportResult> => {
+        this.exporting.add(queryId)
         const res = (await this.send(
           {
             type: "export",
@@ -205,9 +209,10 @@ export class DriverSession {
             format: options.format,
             destinationPath: options.destinationPath,
             batchSize: options.batchSize,
+            fetched: options.fetched,
           },
           options.onProgress,
-        )) as Extract<WorkerResult, { type: "export" }>
+        ).finally(() => this.exporting.delete(queryId))) as Extract<WorkerResult, { type: "export" }>
         return {
           rowsWritten: res.rowsWritten,
           destinationPath: res.destinationPath,
@@ -258,6 +263,17 @@ export class DriverSession {
     if (this.supportsCancel) {
       await this.send({ type: "cancel", queryId })
       return
+    }
+    if (this.exporting.has(queryId)) {
+      // The Worker checks for this between batches, unless one fetch blocks it.
+      const stopped = await Promise.race([
+        this.send({ type: "cancel", queryId }).then(
+          () => true,
+          () => false,
+        ),
+        new Promise<false>((resolve) => setTimeout(resolve, EXPORT_CANCEL_WAIT_MS, false)),
+      ])
+      if (stopped || this.closed || this.lost) return
     }
     // Driver does not support cooperative cancel: terminate Worker and reconnect.
     this.teardownWorker(createDriverError("cancelled", "Query cancelled"))

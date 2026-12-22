@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { posix, win32 } from "node:path"
 import type { Driver } from "@rowhound/driver-api"
+import type { SavedConnection } from "./connections/store"
 
 export interface ImportedConnection {
   driverId: string
@@ -114,12 +115,6 @@ export function resolvePgPassPath(ctx: PlatformPathContext = {}): string {
     return win32.join(appData, "postgresql", "pgpass.conf")
   }
   return posix.join(home, ".pgpass")
-}
-
-export function importFromPgPassFile(ctx?: PlatformPathContext): ImportedConnection[] {
-  const filePath = resolvePgPassPath(ctx)
-  if (!existsSync(filePath)) return []
-  return parsePgPass(readFileSync(filePath, "utf8"))
 }
 
 export function parsePgServiceConf(content: string): ImportedConnection[] {
@@ -245,19 +240,53 @@ export function resolvePgServicePaths(ctx: PlatformPathContext = {}): string[] {
   return paths
 }
 
-export function importFromPgServiceFiles(ctx?: PlatformPathContext): ImportedConnection[] {
-  const seen = new Set<string>()
-  const imported: ImportedConnection[] = []
+/** An entry of one of the user's PostgreSQL files. */
+export interface ImportableConnection {
+  connection: ImportedConnection
+  /** The path of the file. */
+  source: string
+  alreadySaved: boolean
+}
 
-  for (const filePath of resolvePgServicePaths(ctx)) {
-    if (!existsSync(filePath)) continue
-    for (const entry of parsePgServiceConf(readFileSync(filePath, "utf8"))) {
-      if (!seen.has(entry.name)) {
-        seen.add(entry.name)
-        imported.push(entry)
-      }
-    }
-  }
+/** What makes two PostgreSQL connections the same. */
+function target(config: Record<string, string>): string {
+  return JSON.stringify([
+    config.socketDir || config.host || "localhost",
+    config.port || "5432",
+    config.database ?? "",
+    config.user ?? "",
+  ])
+}
 
-  return imported
+/** Reads the password file and the service files. Throws when one cannot be read. */
+export function findImportableConnections(
+  saved: readonly SavedConnection[],
+  ctx?: PlatformPathContext,
+): ImportableConnection[] {
+  const known = new Set(
+    saved.filter((conn) => conn.driverId === "postgres").map((conn) => target(conn.config)),
+  )
+  const passFile = resolvePgPassPath(ctx)
+  const files = [
+    ...(existsSync(passFile) ? [{ source: passFile, parse: parsePgPass }] : []),
+    ...resolvePgServicePaths(ctx)
+      .filter((path) => existsSync(path))
+      .map((path) => ({ source: path, parse: parsePgServiceConf })),
+  ]
+  const services = new Set<string>()
+  return files.flatMap(({ source, parse }) =>
+    parse(readFileSync(source, "utf8"))
+      .filter(({ name }) => {
+        // libpq uses the first file that defines a service.
+        if (parse !== parsePgServiceConf) return true
+        if (services.has(name)) return false
+        services.add(name)
+        return true
+      })
+      .map((connection) => ({
+        connection,
+        source,
+        alreadySaved: known.has(target(connection.config)),
+      })),
+  )
 }

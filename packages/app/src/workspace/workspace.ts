@@ -5,6 +5,7 @@ import {
   type Driver,
   type DriverError,
   type DriverQueryHandle,
+  type ExportFormat,
   type SshTunnelFactory,
   type WorkerLike,
 } from "@rowhound/driver-api"
@@ -14,6 +15,8 @@ import { createOpenConnection, type OpenConnection } from "../connections/open-c
 import { SSH_SECRET_FIELDS, type SavedConnection } from "../connections/store"
 import { createHighlighter, type Highlighter } from "../editor/highlight"
 import { errorOffset, lineAndColumn, statementsToRun } from "../editor/statements"
+import type { QueryHistoryInput } from "../history"
+import { parsePostgresQueryPlan, type QueryPlan } from "../query-plan"
 import { createResultSet, type ResultLimits, type ResultSet } from "../results/result-set"
 import { describeBusyLock, evaluateQuerySafeguards } from "../safeguards"
 import type { TabSessionSnapshot } from "../session-manager"
@@ -22,6 +25,7 @@ export type StatementOutcome =
   | { kind: "running" }
   | { kind: "rows"; rows: ResultSet; durationMs: number }
   | { kind: "command"; rowsAffected: number | null; durationMs: number }
+  | { kind: "plan"; plan: QueryPlan; statement: StatementRange; durationMs: number }
   | { kind: "error"; message: string; durationMs: number }
 
 /** What one statement of a run gave. */
@@ -32,6 +36,8 @@ export interface StatementResult {
 
 export interface TabView {
   running: boolean
+  /** Rows written by the export that is running. */
+  exportedRows: number | null
   session: TabSessionSnapshot
   /** The latest run, one result per statement. */
   results: readonly StatementResult[]
@@ -62,6 +68,10 @@ export interface WorkspaceOptions {
   createSshTunnel?: SshTunnelFactory
   /** The limits for the next result. */
   resultLimits: () => ResultLimits
+  /** Saves a statement that ran. It may throw; the query's result stands either way. */
+  recordHistory: (entry: QueryHistoryInput) => void
+  /** Asks where to save a file, and resolves to `null` when the user cancels. */
+  selectSavePath: (suggestedName: string) => Promise<string | null>
   /** Shows a question and resolves to the index of the clicked button. */
   ask: (options: AskOptions) => Promise<number>
 }
@@ -79,15 +89,33 @@ export interface Workspace {
   newTab(): Promise<void>
   /** Runs a generated query in the active tab if it is empty, otherwise in a new one. */
   openQuery(sql: string): Promise<void>
+  /**
+   * Like `openQuery`, but leaves running it to the user. With `saved`, the tab
+   * is one of that connection, which connects if needed.
+   */
+  editQuery(sql: string, saved?: SavedConnection): Promise<void>
   closeTab(tab: QueryTab): Promise<void>
   reconnect(tab: QueryTab): Promise<void>
   showResult(tab: QueryTab, result: StatementResult): void
+  /** Asks for a file and writes all rows of the result to it, also those not loaded yet. */
+  exportResult(tab: QueryTab, result: StatementResult, format: ExportFormat): Promise<void>
   /** Runs the selection, or the statement at the caret. */
   runStatement(): Promise<void>
   runAll(): Promise<void>
+  /** Shows the query plan of the selected statement, or the one at the caret, without running it. */
+  explain(): Promise<void>
+  /** Gets the shown plan again. With `analyze`, this runs the statement to measure it. */
+  analyzePlan(tab: QueryTab, analyze: boolean): Promise<void>
   cancel(): Promise<void>
   commit(): Promise<void>
   rollback(): Promise<void>
+  /** Off, a transaction starts before the active tab's next statement. */
+  setAutoCommit(on: boolean): void
+  /**
+   * Asks what to do with every open transaction, then does it. Resolves to
+   * whether the app may quit.
+   */
+  confirmQuit(): Promise<boolean>
   /** Closes every connection without asking. */
   closeAll(): Promise<void>
 }
@@ -95,6 +123,7 @@ export interface Workspace {
 /** A tab with the state its view signal publishes. */
 interface TabRecord extends QueryTab {
   running: boolean
+  exportedRows: number | null
   results: StatementResult[]
   activeResult: StatementResult | null
   /** The results that may still fetch. */
@@ -107,6 +136,19 @@ interface TabRecord extends QueryTab {
 
 const CONFIRM_TEXT_LIMIT = 500
 
+/** Whether `parsePostgresQueryPlan` can read the plans of this connection's database. */
+export function canExplain(connection: OpenConnection): boolean {
+  return connection.saved.driverId === "postgres"
+}
+
+type ExplainMode = "estimate" | "analyze"
+
+// Run as statements rather than through the driver's extras, which cannot be cancelled.
+const EXPLAIN_PREFIX: Record<ExplainMode, string> = {
+  estimate: "EXPLAIN (FORMAT JSON) ",
+  analyze: "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ",
+}
+
 export function createWorkspace(options: WorkspaceOptions): Workspace {
   // Plain state is the source of truth, because a signal shows a new value
   // only after Solid's next flush. Signals carry it to the views.
@@ -114,6 +156,8 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   let active: TabRecord | null = null
   let lastTabId = 0
   const connecting = new Set<string>()
+  /** The query behind each result, for exporting it. */
+  const queries = new WeakMap<ResultSet, DriverQueryHandle>()
 
   const [tabsView, setTabsView] = createSignal<readonly QueryTab[]>([])
   const [activeView, setActiveView] = createSignal<QueryTab | null>(null)
@@ -140,6 +184,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     let session = await connection.sessions.openTab(id, title)
     const snapshot = (): TabView => ({
       running: tab.running,
+      exportedRows: tab.exportedRows,
       session,
       results: [...tab.results],
       activeResult: tab.activeResult,
@@ -151,6 +196,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       highlighter: createHighlighter(connection.driver.dialect),
       editor: null,
       running: false,
+      exportedRows: null,
       results: [],
       activeResult: null,
       openRows: [],
@@ -242,19 +288,44 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     tab.openRows = []
   }
 
+  function recordHistory(tab: TabRecord, entry: Omit<QueryHistoryInput, "connectionId">) {
+    try {
+      options.recordHistory({ connectionId: tab.connection.saved.id, ...entry })
+    } catch (error) {
+      setNotice(`The query history could not be saved: ${toDriverError(error).message}`)
+    }
+  }
+
   /** Runs one statement up to its first page. Returns whether it succeeded. */
-  async function runOne(tab: TabRecord, statement: StatementRange): Promise<boolean> {
+  async function runOne(
+    tab: TabRecord,
+    statement: StatementRange,
+    explain?: ExplainMode,
+  ): Promise<boolean> {
+    const prefix = explain ? EXPLAIN_PREFIX[explain] : ""
     const [outcome, setOutcome] = createSignal<StatementOutcome>({ kind: "running" })
     const result: StatementResult = { sql: statement.text, outcome }
     tab.results.push(result)
     tab.activeResult = result
     tab.publish()
 
+    const startedAt = new Date().toISOString()
     const started = performance.now()
     const durationMs = () => performance.now() - started
+    const record = (status: QueryHistoryInput["status"], rowCount: number | null) => {
+      // An estimate does not run the statement.
+      if (explain === "estimate") return
+      recordHistory(tab, {
+        sql: statement.text,
+        startedAt,
+        durationMs: durationMs(),
+        rowCount,
+        status,
+      })
+    }
     try {
-      const handle = await tab.connection.sessions.execute(tab.id, statement.text, {
-        isWrite: statement.kind !== "read",
+      const handle = await tab.connection.sessions.execute(tab.id, prefix + statement.text, {
+        isWrite: explain !== "estimate" && statement.kind !== "read",
       })
       tab.handle = handle
       if (tab.cancelled) await handle.cancel()
@@ -263,18 +334,31 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (columns.length === 0) {
         const rowsAffected = await handle.rowsAffected()
         setOutcome({ kind: "command", rowsAffected, durationMs: durationMs() })
+        record("ok", rowsAffected)
+        return true
+      }
+      if (explain) {
+        const cell = (await handle.fetch(1))?.[0]?.[0]
+        const plan = parsePostgresQueryPlan(cell?.kind === "json" ? cell.value : null)
+        setOutcome({ kind: "plan", plan, statement, durationMs: durationMs() })
+        record("ok", null)
         return true
       }
       const rows = createResultSet(columns, handle, options.resultLimits())
+      queries.set(rows, handle)
       tab.openRows.push(rows)
       const { state, rowCount, error } = await rows.fetchPage()
       if (error) throw error
       if (state === "closed" && rowCount === 0) throw createDriverError("cancelled", "Cancelled")
       setOutcome({ kind: "rows", rows, durationMs: durationMs() })
+      record("ok", state === "complete" ? rowCount : null)
       return true
     } catch (cause) {
-      const message = errorMessage(tab, statement, toDriverError(cause))
+      const error = toDriverError(cause)
+      if (error.position !== undefined) error.position -= prefix.length
+      const message = errorMessage(tab, statement, error)
       setOutcome({ kind: "error", message, durationMs: durationMs() })
+      record(error.kind === "cancelled" ? "cancelled" : "error", null)
       return false
     } finally {
       tab.handle = null
@@ -282,7 +366,11 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     }
   }
 
-  async function run(tab: TabRecord, statements: readonly StatementRange[]): Promise<void> {
+  async function run(
+    tab: TabRecord,
+    statements: readonly StatementRange[],
+    explain?: ExplainMode,
+  ): Promise<void> {
     if (tab.running) {
       setNotice("A query is already running in this tab")
       return
@@ -292,9 +380,10 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     tab.cancelled = false
     setNotice(null)
     try {
+      // An estimate runs nothing. ANALYZE always asks, as nobody expects a plan to write.
       const { requiresConfirmation, flaggedStatements } = evaluateQuerySafeguards(
-        statements,
-        tab.connection.saved,
+        explain === "estimate" ? [] : statements,
+        explain ? { readOnly: false, confirmWrites: true } : tab.connection.saved,
       )
       if (requiresConfirmation) {
         const text = flaggedStatements.map((statement) => statement.text).join(";\n")
@@ -311,7 +400,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       tab.results = []
       const hadTransaction = tab.connection.sessions.getTab(tab.id)!.transactionState !== "idle"
       for (const statement of statements) {
-        if (!(await runOne(tab, statement)) || tab.cancelled) break
+        if (!(await runOne(tab, statement, explain)) || tab.cancelled) break
       }
       const { transactionState } = tab.connection.sessions.getTab(tab.id)!
       if (tab.cancelled && hadTransaction && transactionState === "idle") {
@@ -321,6 +410,12 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       tab.running = false
       tab.publish()
     }
+  }
+
+  /** The selected statements, or the one at the caret. */
+  function selected(tab: TabRecord): StatementRange[] {
+    const selection = tab.editor?.getSelections().at(-1) ?? { anchor: 0, head: 0 }
+    return statementsToRun(tab.highlighter.document, selection)
   }
 
   async function runActive(select: (tab: TabRecord) => StatementRange[], empty: string) {
@@ -333,12 +428,13 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     else await run(active, statements)
   }
 
-  async function openQuery(sql: string): Promise<void> {
-    if (!active) return
+  /** Puts `sql` in the active tab if it is empty, otherwise in a new one. */
+  async function placeQuery(sql: string): Promise<TabRecord | null> {
+    if (!active) return null
     let tab = active
     if (tab.running || tab.highlighter.document.text !== "") {
       await newTab()
-      if (active === tab) return
+      if (active === tab) return null
       tab = active
     }
     if (tab.editor) {
@@ -347,7 +443,105 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     } else {
       tab.highlighter.edit([{ start: 0, end: 0, text: sql }])
     }
-    await run(tab, [{ from: 0, to: sql.length, text: sql, kind: "read" }])
+    return tab
+  }
+
+  async function openQuery(sql: string): Promise<void> {
+    const tab = await placeQuery(sql)
+    if (tab) await run(tab, [{ from: 0, to: sql.length, text: sql, kind: "read" }])
+  }
+
+  async function exportResult(
+    tab: TabRecord,
+    result: StatementResult,
+    format: ExportFormat,
+  ): Promise<void> {
+    const outcome = result.outcome()
+    if (outcome.kind !== "rows") return
+    const destinationPath = await options.selectSavePath(`${tab.title}.${format}`)
+    if (destinationPath === null) return
+    if (tab.running) {
+      setNotice("A query is already running in this tab")
+      return
+    }
+    tab.running = true
+    tab.cancelled = false
+    tab.exportedRows = 0
+    setNotice(null)
+    tab.publish()
+    try {
+      const fetched = await outcome.rows.takeForExport()
+      const handle = queries.get(outcome.rows)!
+      tab.handle = handle
+      if (tab.cancelled) throw createDriverError("cancelled", "Export cancelled")
+      const { rowsWritten } = await handle.export({
+        format,
+        destinationPath,
+        fetched,
+        onProgress(rows) {
+          tab.exportedRows = rows
+          tab.publish()
+        },
+      })
+      const count = `${rowsWritten.toLocaleString("en-US")} ${rowsWritten === 1 ? "row" : "rows"}`
+      setNotice(`Exported ${count} to ${destinationPath}`)
+    } catch (error) {
+      setNotice(
+        tab.cancelled ? "Export cancelled" : `Export failed: ${toDriverError(error).message}`,
+      )
+    } finally {
+      tab.running = false
+      tab.exportedRows = null
+      tab.handle = null
+      tab.publish()
+    }
+  }
+
+  /** Asks how to end the tab's open transaction. Resolves to `null` when the user cancels. */
+  async function askResolution(
+    tab: TabRecord,
+    detail: string,
+  ): Promise<"commit" | "rollback" | null> {
+    // A failed transaction can only be rolled back.
+    const { transactionState } = tab.connection.sessions.checkClose(tab.id)
+    const buttons =
+      transactionState === "open" ? ["Commit", "Roll back", "Cancel"] : ["Roll back", "Cancel"]
+    const clicked = await options.ask({
+      message: `${tab.title} has an open transaction`,
+      detail,
+      buttons,
+    })
+    if (buttons[clicked] === "Commit") return "commit"
+    return buttons[clicked] === "Roll back" ? "rollback" : null
+  }
+
+  async function confirmQuit(): Promise<boolean> {
+    const open = tabs.filter((tab) => tab.connection.sessions.checkClose(tab.id).needsConfirmation)
+    const resolutions: ["commit" | "rollback", TabRecord][] = []
+    for (const tab of open) {
+      activate(tab)
+      if (tab.running) {
+        setNotice(`${tab.title} is running a query. Cancel it before quitting.`)
+        return false
+      }
+      const resolution = await askResolution(tab, "Quitting ends the transaction.")
+      if (!resolution) return false
+      resolutions.push([resolution, tab])
+    }
+    for (const [resolution, tab] of resolutions) {
+      try {
+        await tab.connection.sessions[resolution](tab.id)
+      } catch (error) {
+        // The database rolls back what is still open when the app disconnects.
+        if (resolution === "rollback") continue
+        activate(tab)
+        setNotice(`Commit failed: ${toDriverError(error).message}`)
+        return false
+      } finally {
+        tab.publish()
+      }
+    }
+    return true
   }
 
   async function closeTab(tab: TabRecord): Promise<void> {
@@ -356,20 +550,11 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       return
     }
     const { connection } = tab
-    const { needsConfirmation, transactionState } = connection.sessions.checkClose(tab.id)
     let resolution: "commit" | "rollback" | undefined
-    if (needsConfirmation) {
-      // A failed transaction can only be rolled back.
-      const buttons =
-        transactionState === "open" ? ["Commit", "Roll back", "Cancel"] : ["Roll back", "Cancel"]
-      const clicked = await options.ask({
-        message: `${tab.title} has an open transaction`,
-        detail: "Closing the tab ends the transaction.",
-        buttons,
-      })
-      if (buttons[clicked] === "Commit") resolution = "commit"
-      else if (buttons[clicked] === "Roll back") resolution = "rollback"
-      else return
+    if (connection.sessions.checkClose(tab.id).needsConfirmation) {
+      const answer = await askResolution(tab, "Closing the tab ends the transaction.")
+      if (!answer) return
+      resolution = answer
     }
     try {
       await connection.sessions.closeTab(tab.id, resolution)
@@ -412,11 +597,21 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     activate: (tab) => activate(tab as TabRecord),
     newTab,
     openQuery,
+    async editQuery(sql, saved) {
+      if (saved) {
+        await connect(saved)
+        if (active?.connection.saved.id !== saved.id) return
+      }
+      if (active) await placeQuery(sql)
+      else setNotice("Connect to a database first")
+    },
     closeTab: (tab) => closeTab(tab as TabRecord),
     async reconnect(tab) {
       closeResults(tab as TabRecord)
       try {
-        await tab.connection.sessions.reconnectTab(tab.id)
+        const reconnecting = tab.connection.sessions.reconnectTab(tab.id)
+        ;(tab as TabRecord).publish()
+        await reconnecting
         setNotice(null)
       } catch (error) {
         setNotice(toDriverError(error).message)
@@ -428,11 +623,19 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       record.activeResult = result
       record.publish()
     },
-    runStatement: () =>
-      runActive((tab) => {
-        const selection = tab.editor?.getSelections().at(-1) ?? { anchor: 0, head: 0 }
-        return statementsToRun(tab.highlighter.document, selection)
-      }, "No statement at the caret"),
+    exportResult: (tab, result, format) => exportResult(tab as TabRecord, result, format),
+    runStatement: () => runActive(selected, "No statement at the caret"),
+    async explain() {
+      if (!active || !canExplain(active.connection)) return
+      const [statement] = selected(active)
+      if (statement) await run(active, [statement], "estimate")
+      else setNotice("No statement at the caret")
+    },
+    async analyzePlan(tab, analyze) {
+      const outcome = (tab as TabRecord).activeResult?.outcome()
+      if (outcome?.kind !== "plan") return
+      await run(tab as TabRecord, [outcome.statement], analyze ? "analyze" : "estimate")
+    },
     runAll: () => runActive((tab) => tab.highlighter.document.statements(), "Nothing to run"),
     async cancel() {
       const tab = active
@@ -447,6 +650,12 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     },
     commit: () => endTransaction("commit"),
     rollback: () => endTransaction("rollback"),
+    setAutoCommit(on) {
+      if (!active) return
+      active.connection.sessions.setCommitMode(active.id, on ? "auto" : "manual")
+      active.publish()
+    },
+    confirmQuit,
     async closeAll() {
       const connections = new Set(tabs.map((tab) => tab.connection))
       tabs = []

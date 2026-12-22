@@ -1,6 +1,11 @@
 import { createSignal, For, Show, type Accessor } from "solid-js"
 import { Button, Dialog, Select, selectFiles, Switch, Text, Tooltip, View } from "@solo/solid"
 import type { Driver, SshTunnelFactory, WorkerLike } from "@rowhound/driver-api"
+import {
+  findImportableConnections,
+  importFromUrl,
+  type ImportableConnection,
+} from "../import-connections"
 import { CONNECTION_COLOURS, type ConnectionColour } from "../safeguards"
 import { connectionHex, soloTheme, type ShellTheme } from "../shell/theme"
 import {
@@ -28,6 +33,7 @@ import {
   type ConnectionFormField,
   type ConnectionFormTab,
 } from "./form"
+import { ImportDialog } from "./ImportDialog"
 import {
   SSH_SECRET_FIELDS,
   type ConnectionFolder,
@@ -39,6 +45,7 @@ export interface ConnectionManagerActions {
   newConnection: () => void
   newDatabaseFile: () => void
   openDatabaseFiles: () => void
+  importConnections: () => void
 }
 
 export interface ConnectionManagerProps {
@@ -58,6 +65,8 @@ export interface ConnectionManagerProps {
   createWorkerForDriver?: (driverId: string) => WorkerLike | undefined
   /** Optional override for SSH tunnel creation (defaults to `createSystemSshTunnel`). */
   createSshTunnel?: SshTunnelFactory
+  /** Optional override for reading the user's PostgreSQL files. */
+  findImportable?: (saved: readonly SavedConnection[]) => ImportableConnection[]
 }
 
 export function ConnectionManager(props: ConnectionManagerProps) {
@@ -65,6 +74,8 @@ export function ConnectionManager(props: ConnectionManagerProps) {
   const theme = props.theme
   const [formOpen, setFormOpen] = createSignal(false)
   const [newFileOpen, setNewFileOpen] = createSignal(false)
+  const [importOpen, setImportOpen] = createSignal(false)
+  const [url, setUrl] = createSignal("")
   const [creatingFile, setCreatingFile] = createSignal(false)
   const [folders, setFolders] = createSignal<readonly ConnectionFolder[]>([])
   /** The folder that the folder dialog creates or edits. */
@@ -105,6 +116,7 @@ export function ConnectionManager(props: ConnectionManagerProps) {
     const drv = props.drivers.find((d) => d.id === driverId) ?? props.drivers[0]
     setEditingId(null)
     setSelectedDriverId(drv?.id ?? "")
+    setUrl("")
     setName("")
     setConfig(drv ? buildConnectionFormModel(drv).initialConfig : {})
     setSecrets({})
@@ -127,6 +139,43 @@ export function ConnectionManager(props: ConnectionManagerProps) {
   function openNewConnection() {
     resetFormForDriver(selectedDriverId())
     setFormOpen(true)
+  }
+
+  /** Fills the form from the pasted URL. */
+  function fillFromUrl() {
+    try {
+      const imported = importFromUrl(url(), props.drivers)
+      const driver = props.drivers.find((d) => d.id === imported.driverId)!
+      setSelectedDriverId(driver.id)
+      setConfig({ ...buildConnectionFormModel(driver).initialConfig, ...imported.config })
+      setSecrets(imported.secrets)
+      if (!name().trim()) setName(imported.name)
+      // The URL can hold the password, which would stay readable here.
+      setUrl("")
+      setActiveTab("General")
+      setTestResult(null)
+      setErrors([])
+    } catch (error) {
+      setErrors([error instanceof Error ? error.message : String(error)])
+    }
+  }
+
+  async function handleImport(entries: readonly ImportableConnection[]) {
+    try {
+      for (const { connection } of entries) {
+        const { secrets: imported, ...rest } = connection
+        const driver = props.drivers.find((d) => d.id === rest.driverId)
+        await props.store.saveConnection(
+          { id: crypto.randomUUID(), ...rest, readOnly: false, confirmWrites: false },
+          imported,
+          driver?.secretFields ?? [],
+        )
+      }
+    } finally {
+      // Entries saved before a failure are there too.
+      props.onConnectionsChange(await props.store.load())
+    }
+    setImportOpen(false)
   }
 
   async function handleEditConnection(conn: SavedConnection) {
@@ -415,6 +464,7 @@ export function ConnectionManager(props: ConnectionManagerProps) {
     newConnection: openNewConnection,
     newDatabaseFile: openNewDatabaseFile,
     openDatabaseFiles: () => void handleOpenDatabaseFiles(),
+    importConnections: () => setImportOpen(true),
   })
 
   const formatTestResult = (res: ConnectionTestResult): string => {
@@ -551,6 +601,27 @@ export function ConnectionManager(props: ConnectionManagerProps) {
 
   const connectionForm = () => (
     <View testId="connection-form" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <Show when={!editingId() && props.drivers.some((driver) => driver.parseUrl)}>
+        <Field theme={theme} label="Connection URL">
+          <View style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <TextField
+              theme={theme}
+              testId="connection-url-input"
+              value={url()}
+              placeholder="postgres://user:password@host/database"
+              onChange={setUrl}
+              onSubmit={fillFromUrl}
+            />
+            <ActionButton
+              theme={theme}
+              testId="fill-from-url-button"
+              label="Fill in"
+              disabled={!url().trim()}
+              onClick={fillFromUrl}
+            />
+          </View>
+        </Field>
+      </Show>
       <View style={{ display: "flex", flexDirection: "row", alignItems: "flex-end", gap: 10 }}>
         <View style={{ flexGrow: 1, width: 0 }}>
           <Field theme={theme} label="Name" required>
@@ -1064,6 +1135,13 @@ export function ConnectionManager(props: ConnectionManagerProps) {
           />
           <IconButton
             theme={theme}
+            testId="import-connections-button"
+            icon="import"
+            label="Import PostgreSQL connections"
+            onClick={() => setImportOpen(true)}
+          />
+          <IconButton
+            theme={theme}
             testId="new-connection-button"
             icon="plus"
             label="New connection"
@@ -1103,6 +1181,14 @@ export function ConnectionManager(props: ConnectionManagerProps) {
       >
         <Show when={formOpen()}>{connectionForm()}</Show>
       </Dialog>
+
+      <ImportDialog
+        open={importOpen()}
+        find={() => (props.findImportable ?? findImportableConnections)(props.connections)}
+        onImport={handleImport}
+        onClose={() => setImportOpen(false)}
+        theme={theme}
+      />
 
       <Dialog
         testId="new-database-dialog"

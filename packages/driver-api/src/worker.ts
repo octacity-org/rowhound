@@ -4,7 +4,6 @@ import { createDriverError, toDriverError, type Driver, type QueryHandle, type S
 
 export function serveDriver(driver: Driver, target: WorkerMessageTarget = globalThis as unknown as WorkerMessageTarget): () => void {
   let session: Session | null = null
-  let nextQueryId = 1
   const queries = new Map<number, QueryHandle>()
   const cancelledQueries = new Set<number>()
 
@@ -46,7 +45,9 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
             throw createDriverError("connection-lost", "Session is not connected")
           }
           const handle = session.execute(request.sql, request.params)
-          const queryId = nextQueryId++
+          // Request numbers go on counting when a cancel replaces the Worker, so an
+          // old handle never reaches a newer query.
+          const queryId = request.id
           queries.set(queryId, handle)
           send({
             id: request.id,
@@ -171,8 +172,8 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
         }
 
         case "export": {
-          const handle = queries.get(request.queryId)
-          if (!handle) {
+          const handle = queries.get(request.queryId) ?? null
+          if (!handle && !request.fetched?.complete) {
             throw createDriverError("other", `Query handle ${request.queryId} is not open`)
           }
           try {
@@ -182,6 +183,7 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
                 format: request.format,
                 destinationPath: request.destinationPath,
                 batchSize: request.batchSize,
+                fetched: request.fetched,
                 onProgress: (rowsWritten) => {
                   send({ id: request.id, event: "export-progress", rowsWritten })
                 },

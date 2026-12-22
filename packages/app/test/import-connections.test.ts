@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { postgresDriver } from "@rowhound/driver-postgres"
 import {
+  findImportableConnections,
   importFromUrl,
   parsePgPass,
   parsePgServiceConf,
@@ -161,5 +165,33 @@ dbname=dev
       homeDir: "C:\\Users\\Ada",
     })
     expect(winPaths).toContain("C:\\Users\\Ada\\AppData\\Roaming\\postgresql\\.pg_service.conf")
+  })
+})
+
+describe("finding connections to import (#20)", () => {
+  test("lists each file's entries, and marks the ones already saved", () => {
+    const home = mkdtempSync(join(tmpdir(), "rowhound-import-"))
+    try {
+      const ctx = { platform: "linux" as const, env: { PGSYSCONFDIR: join(home, "etc") }, homeDir: home }
+      expect(findImportableConnections([], ctx)).toEqual([])
+      writeFileSync(join(home, ".pgpass"), "db.example.com:5432:shop:ann:pw\nother:5433:shop:ann:pw\n")
+      writeFileSync(join(home, ".pg_service.conf"), "[staging]\nhost=staging\ndbname=shop\nuser=ann\n")
+      const saved = {
+        id: "c1",
+        name: "Shop",
+        driverId: "postgres",
+        config: { host: "db.example.com", database: "shop", user: "ann", sslmode: "require" },
+        readOnly: false,
+        confirmWrites: false,
+      }
+      const found = findImportableConnections([saved], ctx)
+      expect(found.map(({ connection, source, alreadySaved }) => [connection.name, source, alreadySaved])).toEqual([
+        ["db.example.com/shop", join(home, ".pgpass"), true],
+        ["other/shop", join(home, ".pgpass"), false],
+        ["staging", join(home, ".pg_service.conf"), false],
+      ])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })

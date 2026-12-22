@@ -105,3 +105,30 @@ describe("openQueryHistory (#25)", () => {
     expect(() => openQueryHistory(dbPath)).toThrow(/newer than supported/)
   })
 })
+
+describe("secrets in history (#25)", () => {
+  test.each([
+    ["ALTER ROLE bob PASSWORD 'it''s secret'", "ALTER ROLE bob PASSWORD '***'"],
+    ["CREATE USER bob WITH ENCRYPTED PASSWORD E'a\\'secret'", "CREATE USER bob WITH ENCRYPTED PASSWORD '***'"],
+    ["CREATE USER bob PASSWORD $x$secret$x$", "CREATE USER bob PASSWORD '***'"],
+    ["CREATE USER MAPPING FOR u SERVER s OPTIONS (user 'u', password 'secret')", "CREATE USER MAPPING FOR u SERVER s OPTIONS (user 'u', password '***')"],
+    ["CREATE SUBSCRIPTION s CONNECTION 'host=h password=secret dbname=d' PUBLICATION p", "CREATE SUBSCRIPTION s CONNECTION 'host=h password=*** dbname=d' PUBLICATION p"],
+    ["SELECT dblink('postgresql://bob:secret@h/d', 'SELECT 1')", "SELECT dblink('postgresql://bob:***@h/d', 'SELECT 1')"],
+    ["SELECT password FROM users WHERE name = 'x'", "SELECT password FROM users WHERE name = 'x'"],
+  ])("%s", (sql, stored) => {
+    const store = openQueryHistory(":memory:")
+    try {
+      store.record({
+        connectionId: "c1",
+        sql,
+        startedAt: "2026-01-02T03:04:05.000Z",
+        durationMs: 1,
+        rowCount: null,
+        status: "ok",
+      })
+      expect(store.search()[0]!.sql).toBe(stored)
+    } finally {
+      store.close()
+    }
+  })
+})
