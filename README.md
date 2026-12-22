@@ -45,6 +45,15 @@ beside the `@solo/native` loader in `node_modules`. It fetches the addon with
 the automation server, which development and tests use; release builds run
 `bun scripts/fetch-solo-native.ts --lean` for the addon without it.
 
+## Known limitations
+
+- **Quitting does not warn about open transactions.** Closing the window asks
+  whether to commit or roll back each open transaction. Quitting with Cmd+Q
+  (Ctrl+Q on Linux and Windows) or the Quit menu item does not ask, and the
+  database discards the uncommitted changes. Commit before you quit. Solo
+  cannot ask an app before it quits yet; see
+  [octacity-org/solo#219](https://github.com/octacity-org/solo/issues/219).
+
 ## License
 
 [Apache-2.0](LICENSE)
