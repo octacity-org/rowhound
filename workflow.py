@@ -105,6 +105,8 @@ openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out s
 openssl req -new -nodes -out client.csr -keyout client.key -subj "/CN=rowhound"
 openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out client.crt -days 1
 chmod 600 server.key client.key
+# PostgreSQL runs as user 999 in the container and must own its key.
+sudo chown 999:999 server.key
 docker run -d --name postgres-tls \
   -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB \
   -v /tmp/pg-tls:/certs:ro -p 5433:5432 postgres:17 \
@@ -114,6 +116,7 @@ for _ in $(seq 1 20); do
   docker exec postgres-tls pg_isready -U rowhound && exit 0
   sleep 1
 done
+docker logs postgres-tls
 exit 1
 """
 PG_URLS = {
