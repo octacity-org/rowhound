@@ -1,5 +1,6 @@
 {
   "name": "@rowhound/app",
+  "version": "0.1.0",
   "private": true,
   "solo": {
     "identifier": "org.octacity.rowhound"

@@ -168,9 +168,8 @@ describe("sql-syntax statement kinds", () => {
     const doc = createSqlDocument(standardDialect, "SELECT id FROM us")
     expect(doc.tokens().some((t) => t.kind === "keyword")).toBe(true)
     const ctx = doc.completionContext(doc.text.length)
-    expect(ctx.prefix).toBe("us")
-    expect(ctx.previousKeyword).toBe("FROM")
-    expect(doc.errors()).toEqual([])
+    expect(ctx).toMatchObject({ prefix: "us", tables: true, columns: false })
+    expect(doc.errors(0)).toEqual([])
   })
 
   it("handles EXPLAIN (ANALYZE) parens, SQLite CREATE TRIGGER BEGIN...END, tagged dollar quotes, and incremental parity", () => {

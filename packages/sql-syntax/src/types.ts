@@ -37,13 +37,42 @@ export interface StatementRange {
   kind: StatementKind
 }
 
-export interface CompletionContext {
-  offset: number
+export interface TableName {
+  schema?: string
+  name: string
+}
+
+/** A table, CTE or subquery that the caret can take columns from. */
+export interface ScopeTable {
+  /** What the statement calls it: the alias, or else the table's own name. */
+  name: string
+  /** Columns that the statement itself names, as a CTE or subquery does. */
+  columns: string[]
+  /** Database tables whose columns it also has. */
+  tables: TableName[]
+}
+
+export interface CompletionScope {
+  /** Nearest first. */
+  scope: ScopeTable[]
+  /** Names of the common table expressions that a FROM can use here. */
+  ctes: string[]
+}
+
+export interface CompletionContext extends CompletionScope {
+  /** The part of the text that an accepted completion replaces. */
   from: number
   to: number
+  /** The name typed so far. */
   prefix: string
-  previousKeyword: string | null
+  /** The name before a dot: a table, an alias or a schema. */
   qualifier: string | null
+  /** Keywords that fit here, in upper case. */
+  keywords: string[]
+  /** Whether a table, a column or a function name fits here. */
+  tables: boolean
+  columns: boolean
+  functions: boolean
 }
 
 export interface SyntaxErrorSpan {
@@ -64,6 +93,8 @@ export interface SqlDocument {
   tokens(options?: TokenizeOptions): TokenSpan[]
   statements(): StatementRange[]
   statementAt(offset: number): StatementRange | null
-  completionContext(offset: number): CompletionContext
-  errors(): SyntaxErrorSpan[]
+  /** What fits at `offset`, or null inside a string, a comment or a number. */
+  completionContext(offset: number): CompletionContext | null
+  /** The syntax errors of the statement at `offset`. Empty for a dialect without a parser. */
+  errors(offset: number): SyntaxErrorSpan[]
 }

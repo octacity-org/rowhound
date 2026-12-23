@@ -1,5 +1,8 @@
 import { MySQL, PostgreSQL, SQLDialect, SQLite, StandardSQL } from "@codemirror/lang-sql"
 import { TreeFragment, type Tree } from "@lezer/common"
+import { type AntlrDialect, parseSqlWithAntlr } from "./antlr.ts"
+import { completeWithParser, sameName, unquoteIdentifier } from "./completion.ts"
+import { keywordFit, scopeFromTokens, WORD_KINDS } from "./token-completion.ts"
 import type {
   CompletionContext,
   SqlDialect,
@@ -11,6 +14,19 @@ import type {
   TokenSpan,
   TokenizeOptions,
 } from "./types.ts"
+
+function antlrDialect(dialect: SqlDialect): AntlrDialect | null {
+  return dialect.base === "postgres" || dialect.base === "sqlite" ? dialect.base : null
+}
+
+/** ANTLR lists every token that could follow, often hundreds. Short lists are worth showing. */
+function readableMessage(error: SyntaxErrorSpan, statement: string): string {
+  const expected = /expecting (.+)$/s.exec(error.message)?.[1]
+  const few = expected && !expected.includes("<EOF>") && expected.split(", ").length <= 3 ? expected.replace(/^\{|\}$/g, "") : null
+  const found = statement.slice(error.from, error.to)
+  const problem = found ? `Unexpected ${found}` : "The statement is not finished"
+  return few ? `${problem}, expected ${few}` : problem
+}
 
 const READ_VERBS = new Set(["SELECT", "SHOW", "VALUES", "DESCRIBE", "DESC", "TABLE"])
 
@@ -383,6 +399,16 @@ export function createSqlDocument(dialect: SqlDialect, initialText = ""): SqlDoc
     return statements
   }
 
+  /** The statement being typed at `offset`, which may still end in spaces or be empty. */
+  const editedStatement = (offset: number): { from: number; to: number } => {
+    const statement = collectStatements().findLast((each) => each.from <= offset)
+    if (!statement) return { from: offset, to: offset }
+    const ended = offset > statement.to && currentText.slice(statement.to, offset).includes(";")
+    return ended
+      ? { from: offset, to: offset }
+      : { from: statement.from, to: Math.max(statement.to, offset) }
+  }
+
   const doc: SqlDocument = {
     dialect,
     get text() {
@@ -423,61 +449,74 @@ export function createSqlDocument(dialect: SqlDialect, initialText = ""): SqlDoc
       }
       return null
     },
-    completionContext(offset: number): CompletionContext {
+    completionContext(offset: number): CompletionContext | null {
       const clamped = Math.max(0, Math.min(offset, currentText.length))
-      const stmt = doc.statementAt(clamped)
-      const rangeStart = stmt?.from ?? 0
-      const before = collectTokens().filter(
-        (t) => t.from >= rangeStart && t.to <= clamped && t.kind !== "comment",
+      const all = collectTokens()
+      const touching = all.find((t) => t.from < clamped && t.to >= clamped)
+      if (touching?.kind === "string" || touching?.kind === "comment" || touching?.kind === "number") {
+        return null
+      }
+      const word = touching && WORD_KINDS.has(touching.kind) ? touching : undefined
+      const from = word?.from ?? clamped
+      // A name whose quote is not closed runs on over the rest of the script. Only the part
+      // before the caret is being typed.
+      const wholeWord = word && /^(["`]).+\1$|^\[.+\]$|^[^"`[]/s.test(currentText.slice(word.from, word.to))
+      const to = wholeWord ? word.to : clamped
+
+      const range = editedStatement(clamped)
+      const tokens = all.filter(
+        (t) => t.from >= range.from && t.to <= range.to && t.kind !== "comment",
       )
+      const before = tokens.filter((t) => t.to <= from)
+      const textOf = (token: TokenSpan | undefined) =>
+        token ? currentText.slice(token.from, token.to) : ""
+      const owner = before.at(-2)
+      const qualifier =
+        textOf(before.at(-1)) === "." && owner && WORD_KINDS.has(owner.kind)
+          ? unquoteIdentifier(textOf(owner))
+          : null
 
-      let from = clamped
-      let prefix = ""
-      let idx = before.length - 1
-      const last = before[idx]
-      if (
-        last &&
-        last.to === clamped &&
-        (last.kind === "identifier" || last.kind === "keyword" || last.kind === "quoted-identifier")
-      ) {
-        from = last.from
-        prefix = currentText.slice(last.from, last.to)
-        idx--
+      const parserDialect = antlrDialect(dialect)
+      const parsed = parserDialect
+        ? completeWithParser(
+            parserDialect,
+            currentText.slice(range.from, range.to),
+            from - range.from,
+            to - range.from,
+            qualifier !== null,
+          )
+        : null
+      const { incomplete, ...fit } = parsed ?? {
+        ...keywordFit(currentText, before),
+        scope: [],
+        ctes: [],
+        incomplete: true,
       }
-
-      let qualifier: string | null = null
-      if (
-        idx >= 1 &&
-        before[idx]?.kind === "punctuation" &&
-        currentText.slice(before[idx]!.from, before[idx]!.to) === "."
-      ) {
-        const qualTok = before[idx - 1]
-        if (qualTok && (qualTok.kind === "identifier" || qualTok.kind === "quoted-identifier")) {
-          qualifier = currentText.slice(qualTok.from, qualTok.to)
-          idx -= 2
-        }
+      if (incomplete) {
+        const others = tokens.filter((t) => t !== word)
+        const rough = scopeFromTokens(currentText, others)
+        const missing = <T>(known: T[], more: T[], name: (each: T) => string) =>
+          more.filter((each) => !known.some((one) => sameName(name(one), name(each))))
+        fit.scope = [...fit.scope, ...missing(fit.scope, rough.scope, (table) => table.name)]
+        fit.ctes = [...fit.ctes, ...missing(fit.ctes, rough.ctes, (name) => name)]
       }
-
-      let previousKeyword: string | null = null
-      for (let i = idx; i >= 0; i--) {
-        if (before[i]?.kind === "keyword") {
-          previousKeyword = currentText.slice(before[i]!.from, before[i]!.to).toUpperCase()
-          break
-        }
+      if (qualifier !== null) {
+        const known = fit.scope.some((table) => sameName(table.name, qualifier))
+        Object.assign(fit, { keywords: [], tables: !known, columns: known, functions: false })
       }
-
-      return {
-        offset: clamped,
-        from,
-        to: clamped,
-        prefix,
-        previousKeyword,
-        qualifier,
-      }
+      return { from, to, prefix: currentText.slice(from, clamped), qualifier, ...fit }
     },
-    errors(): SyntaxErrorSpan[] {
-      // Lezer layer is for highlighting and statement splitting; ANTLR syntax errors are added in #9.
-      return []
+    errors(offset: number): SyntaxErrorSpan[] {
+      const parserDialect = antlrDialect(dialect)
+      if (!parserDialect) return []
+      const { from, to } = editedStatement(offset)
+      const statement = currentText.slice(from, to).trimEnd()
+      if (!statement) return []
+      return parseSqlWithAntlr(parserDialect, statement).errors.map((error) => ({
+        from: from + error.from,
+        to: from + error.to,
+        message: readableMessage(error, statement),
+      }))
     },
   }
 

@@ -40,7 +40,7 @@ function lineColToOffset(text: string, line: number, column: number): number {
   return Math.min(text.length, offset + column)
 }
 
-class CollectingErrorListener extends BaseErrorListener {
+export class CollectingErrorListener extends BaseErrorListener {
   readonly errors: SyntaxErrorSpan[] = []
 
   constructor(private readonly source: string) {

@@ -7,7 +7,8 @@
   "scripts": {
     "postinstall": "bun scripts/fetch-solo-native.ts",
     "start": "bun run --cwd packages/app start",
-    "dev": "bun run --cwd packages/app dev"
+    "dev": "bun run --cwd packages/app dev",
+    "package": "bun scripts/package.ts"
   },
   "overrides": {
     "@solidjs/babel-plugin": "2.0.5",

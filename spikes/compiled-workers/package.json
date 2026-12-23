@@ -1,0 +1,5 @@
+{
+  "name": "spike-compiled-workers",
+  "private": true,
+  "type": "module"
+}

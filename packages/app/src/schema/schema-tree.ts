@@ -39,6 +39,9 @@ export interface SchemaTreeController {
   loadSchemas(): Promise<void>
   toggleSchema(schema: string): Promise<void>
   toggleObject(schema: string, name: string): Promise<void>
+  /** Loads a schema's objects, or a table's detail, unless they are loaded or loading already. */
+  ensureObjects(schema: string): Promise<void>
+  ensureDetail(schema: string, name: string): Promise<void>
   refresh(): Promise<void>
 }
 
@@ -263,6 +266,28 @@ export function createSchemaTreeController(
     }
   }
 
+  /** Loads that `ensure…` started and that still run. */
+  const pending = new Map<string, Promise<void>>()
+
+  function once(key: string, load: () => Promise<void>): Promise<void> {
+    const running = pending.get(key)
+    if (running) return running
+    const started = load().finally(() => pending.delete(key))
+    pending.set(key, started)
+    return started
+  }
+
+  async function ensureObjects(schema: string): Promise<void> {
+    if (schema in state().objectsBySchema) return
+    await once(schema, () => fetchObjects(schema))
+  }
+
+  async function ensureDetail(schema: string, name: string): Promise<void> {
+    const key = objectKey(schema, name)
+    if (key in state().detailsByObject) return
+    await once(key, () => fetchDetail(schema, name))
+  }
+
   async function refresh(): Promise<void> {
     const expandedSchemas = [...state().expandedSchemas]
     const expandedObjects = [...state().expandedObjects]
@@ -292,6 +317,8 @@ export function createSchemaTreeController(
     loadSchemas,
     toggleSchema,
     toggleObject,
+    ensureObjects,
+    ensureDetail,
     refresh,
   }
 }

@@ -7,6 +7,7 @@
     },
     "packages/app": {
       "name": "@rowhound/app",
+      "version": "0.1.0",
       "dependencies": {
         "@rowhound/driver-api": "workspace:*",
         "@rowhound/driver-postgres": "workspace:*",
@@ -56,6 +57,7 @@
       "dependencies": {
         "@codemirror/lang-sql": "^6.10.0",
         "@lezer/common": "^1.2.0",
+        "antlr4-c3": "3.4.4",
         "antlr4ng": "^3.0.16",
       },
       "devDependencies": {
@@ -287,6 +289,8 @@
     "@vitest/utils": ["@vitest/utils@4.1.12", "", { "dependencies": { "@vitest/pretty-format": "4.1.12", "convert-source-map": "^2.0.0", "tinyrainbow": "^3.1.0" } }, "sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA=="],
 
     "antlr-ng": ["antlr-ng@1.0.10", "", { "dependencies": { "antlr4ng": "3.0.16", "commander": "13.1.0", "stringtemplate4ts": "1.0.9", "unicode-properties": "1.4.1" }, "bin": { "antlr-ng": "dist/cli/runner.js", "testrig": "dist/cli/TestRig.js", "grun": "dist/cli/TestRig.js", "interpreter": "dist/cli/Interpreter.js" } }, "sha512-fw3NdsQP3dabuZrDhKAMewrBsY5KSAcMrvhWBVDmHYegv5D51pypzCYK1PpjaRVKcVeP/5xKfqJY31TvXACOdA=="],
+
+    "antlr4-c3": ["antlr4-c3@3.4.4", "", { "dependencies": { "antlr4ng": "3.0.16" } }, "sha512-ixp1i17ypbRzZnffdarIfCVEXJwPydtDt61SHMGkc+UCD7rrbfvHESTMTgx8jFhUgKAgcHyt9060kQ8nU3vlxA=="],
 
     "antlr4ng": ["antlr4ng@3.0.16", "", {}, "sha512-DQuJkC7kX3xunfF4K2KsWTSvoxxslv+FQp/WHQZTJSsH2Ec3QfFmrxC3Nky2ok9yglXn6nHM4zUaVDxcN5f6kA=="],
 

@@ -1,0 +1,56 @@
+{
+  "platform": "darwin-arm64",
+  "bun": "1.5.0",
+  "results": [
+    {
+      "check": "SQLite: Worker starts and queries",
+      "ok": true,
+      "outcome": "3 rows written and read, 24 ms"
+    },
+    {
+      "check": "SQLite: memory of idle sessions",
+      "ok": true,
+      "outcome": "3.5 MB per session, averaged over 16"
+    },
+    {
+      "check": "Zova: Worker starts and queries",
+      "ok": true,
+      "outcome": "3 rows written and read, 76 ms"
+    },
+    {
+      "check": "Zova: memory of idle sessions",
+      "ok": true,
+      "outcome": "1.6 MB per session, averaged over 16"
+    },
+    {
+      "check": "PostgreSQL: stream 1 million rows in batches of 500",
+      "ok": true,
+      "outcome": "1000000 rows in 846 ms, peak memory +0.0 MB"
+    },
+    {
+      "check": "PostgreSQL: cancel a long query",
+      "ok": true,
+      "outcome": "ended as \"cancelled\" after 11 ms; the session still works"
+    },
+    {
+      "check": "SQLite: terminate during an endless read",
+      "ok": false,
+      "outcome": "still using 0.98 cores after 3 s; the next write works, integrity_check ok, 4 rows"
+    },
+    {
+      "check": "Zova: terminate during an endless read",
+      "ok": false,
+      "outcome": "still using 0.99 cores after 3 s; the next write works, integrity_check ok, 4 rows"
+    },
+    {
+      "check": "SQLite: terminate during an endless write",
+      "ok": false,
+      "outcome": "still using 0.99 cores after 3 s; the next write fails: database is locked"
+    },
+    {
+      "check": "Zova: terminate during an endless write",
+      "ok": false,
+      "outcome": "still using 0.98 cores after 3 s; the next write fails: __ZOVA_ERROR__:10:ZOVA_BUSY:ZOVA_BUSY: Busy"
+    }
+  ]
+}
