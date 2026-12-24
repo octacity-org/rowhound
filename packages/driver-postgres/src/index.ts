@@ -218,6 +218,11 @@ export function buildPostgresOptions(
   return pgOptions
 }
 
+/** The setting that a pooler such as PgBouncer refused while connecting. */
+function refusedSetting(message: string): string | undefined {
+  return /unsupported startup parameter: (\w+)/.exec(message)?.[1]
+}
+
 export function mapPostgresError(error: unknown): DriverError {
   const errObj =
     typeof error === "object" && error !== null ? (error as Record<string, unknown>) : {}
@@ -242,6 +247,15 @@ export function mapPostgresError(error: unknown): DriverError {
     code === "CHANNEL_BINDING_REQUIRED"
   ) {
     return createDriverError("auth", message)
+  }
+  const refused = refusedSetting(message)
+  if (refused) {
+    return createDriverError(
+      "other",
+      refused === "statement_timeout"
+        ? "The server refused the statement timeout, as PgBouncer does. Clear the Statement timeout field, or connect directly to PostgreSQL."
+        : message,
+    )
   }
   if (code === "42601") {
     return createDriverError("syntax", message, position)
@@ -724,6 +738,30 @@ export function createPgSession(
   }
 }
 
+async function openConnection(options: ReturnType<typeof buildPostgresOptions>) {
+  const sql = postgres(options)
+  try {
+    return { sql, reserved: await sql.reserve() }
+  } catch (error) {
+    await sql.end({ timeout: 1 }).catch(() => undefined)
+    throw mapPostgresError(error)
+  }
+}
+
+/** Keeps the schema browser working, but runs no SQL from the user. */
+function withoutStatements(session: Session): Session {
+  return {
+    ...session,
+    execute() {
+      throw createDriverError(
+        "other",
+        "The server refused read-only mode, as PgBouncer does, so Rowhound does not run statements on this connection. Connect directly to PostgreSQL, or turn off read-only for this connection.",
+      )
+    },
+    extras: { reservedKeywords: session.extras!.reservedKeywords! },
+  }
+}
+
 export const postgresDriver: Driver = {
   id: "postgres",
   displayName: "PostgreSQL",
@@ -761,18 +799,17 @@ export const postgresDriver: Driver = {
   dialect: postgresDialect,
 
   async connect(config, secrets, options): Promise<Session> {
-    const pgOptions = buildPostgresOptions(config, secrets, options)
-    const sql = postgres(pgOptions)
+    let readOnlyRefused = false
+    const { sql, reserved } = await openConnection(
+      buildPostgresOptions(config, secrets, options),
+    ).catch((error: DriverError) => {
+      if (refusedSetting(error.message) !== "default_transaction_read_only") throw error
+      // SET would not do: a pooler shares its connections, so it could reach other clients.
+      readOnlyRefused = true
+      return openConnection(buildPostgresOptions(config, secrets, { readOnly: false }))
+    })
 
-    let reserved: postgres.ReservedSql<{ bigint: bigint }>
-    try {
-      reserved = await sql.reserve()
-    } catch (error) {
-      await sql.end({ timeout: 1 }).catch(() => undefined)
-      throw mapPostgresError(error)
-    }
-
-    return createPgSession(reserved, {
+    const session = createPgSession(reserved, {
       readOnly: options.readOnly,
       async close(): Promise<void> {
         try {
@@ -782,5 +819,6 @@ export const postgresDriver: Driver = {
         }
       },
     })
+    return readOnlyRefused ? withoutStatements(session) : session
   },
 }

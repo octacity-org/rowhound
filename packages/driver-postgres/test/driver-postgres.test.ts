@@ -291,6 +291,64 @@ describe("createPgQueryHandle concurrency and early cancel", () => {
   })
 })
 
+describe("a server that refuses settings, as PgBouncer does", () => {
+  const message = (type: string, body: Buffer) => {
+    const length = Buffer.alloc(4)
+    length.writeInt32BE(body.length + 4)
+    return Buffer.concat([Buffer.from(type), length, body])
+  }
+  const refusal = (setting: string) =>
+    message("E", Buffer.from(`SFATAL\0C08P01\0Munsupported startup parameter: ${setting}\0\0`))
+  const ready = Buffer.concat([message("R", Buffer.alloc(4)), message("Z", Buffer.from("I"))])
+
+  let server: ReturnType<typeof Bun.listen>
+  beforeAll(() => {
+    server = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(socket, data) {
+          const refused = ["default_transaction_read_only", "statement_timeout"].find((setting) =>
+            data.includes(setting),
+          )
+          if (refused) socket.end(refusal(refused))
+          else socket.write(ready)
+        },
+      },
+    })
+  })
+  afterAll(() => server.stop(true))
+
+  const connect = (readOnly: boolean, changes: Record<string, string> = {}) =>
+    postgresDriver.connect(
+      { host: "127.0.0.1", port: String(server.port), database: "d", user: "u", sslmode: "disable", ...changes },
+      {},
+      { readOnly },
+    )
+
+  test("a read-only session opens but runs no statements", async () => {
+    const session = await connect(true)
+    try {
+      await expect((async () => session.execute("SELECT 1"))()).rejects.toMatchObject({
+        kind: "other",
+        message: expect.stringContaining("The server refused read-only mode"),
+      })
+      expect(Object.keys(session.extras!)).toEqual(["reservedKeywords"])
+    } finally {
+      await session.close()
+    }
+  })
+
+  test("a statement timeout is refused with an explanation", async () => {
+    for (const readOnly of [false, true]) {
+      await expect(connect(readOnly, { statementTimeout: "200" })).rejects.toMatchObject({
+        kind: "other",
+        message: expect.stringContaining("The server refused the statement timeout"),
+      })
+    }
+  })
+})
+
 const pgUrl = process.env.ROWHOUND_PG_URL
 if (pgUrl) {
   const workerUrl = new URL("../src/worker.ts", import.meta.url).href
@@ -456,30 +514,28 @@ if (pgUrl) {
       30000,
     )
 
-    test("a read-only connection opens and refuses writes", async () => {
+    test("a read-only session lists the schema but runs no statements", async () => {
       const session = await postgresDriver.connect(config, bouncer.secrets, { readOnly: true })
       try {
-        await expect(
-          session.execute("CREATE TABLE rh_read_only (id INT)").rowsAffected(),
-        ).rejects.toMatchObject({ message: expect.stringContaining("read-only transaction") })
+        expect(await session.introspect.schemas()).toContain("public")
+        await expect((async () => session.execute("SELECT 1"))()).rejects.toMatchObject({
+        kind: "other",
+        message: expect.stringContaining("The server refused read-only mode"),
+      })
       } finally {
         await session.close()
       }
     })
 
-    test("a statement timeout stops a slow statement", async () => {
-      const session = await postgresDriver.connect(
-        { ...config, statementTimeout: "200" },
-        bouncer.secrets,
-        { readOnly: false },
-      )
-      try {
-        await expect(session.execute("SELECT pg_sleep(3)").fetch(1)).rejects.toMatchObject({
-          message: expect.stringContaining("statement timeout"),
-        })
-      } finally {
-        await session.close()
-      }
+    test("a statement timeout is refused with an explanation", async () => {
+      await expect(
+        postgresDriver.connect({ ...config, statementTimeout: "200" }, bouncer.secrets, {
+          readOnly: false,
+        }),
+      ).rejects.toMatchObject({
+        kind: "other",
+        message: expect.stringContaining("The server refused the statement timeout"),
+      })
     })
   })
 

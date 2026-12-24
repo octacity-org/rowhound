@@ -106,6 +106,10 @@ your `known_hosts` file. A server whose key has changed is always refused.
   On macOS, an app opened from the Finder has a short `PATH`, so a
   `ProxyCommand` may need the full path of its program. If Rowhound crashes or
   is force-quit, its `ssh` processes keep running.
+- **PgBouncer does not accept read-only mode or a statement timeout.** On a
+  read-only connection through PgBouncer you can browse the schema but not run
+  statements, and a connection with a statement timeout does not open. For
+  transaction pooling, also turn on "Disable prepared statements (PgBouncer)".
 - **Completion does not read PostgreSQL's `search_path`.** Names without a
   schema are completed from `public`. It suggests common built-in functions, but
   not the functions defined in your database.
