@@ -365,6 +365,18 @@ if (pgUrl) {
     },
   }
 
+  /** Runs the conformance suite with other connection settings and returns the failed checks. */
+  const conformanceFailures = async (
+    config: Record<string, string>,
+    secrets: Record<string, string>,
+  ) => {
+    const results = await runDriverConformance(postgresDriver, {
+      ...pgFixture,
+      setup: async () => ({ config, secrets, createWorker: () => new Worker(workerUrl) }),
+    })
+    return results.filter((result) => !result.passed)
+  }
+
   describe("PostgreSQL live conformance (#13, #16)", () => {
     test(
       "passes conformance suite against PostgreSQL",
@@ -374,6 +386,101 @@ if (pgUrl) {
       },
       30000,
     )
+  })
+
+  // A server whose certificate covers localhost and 127.0.0.1; see START_TLS_POSTGRES in workflow.py.
+  const tlsUrl = process.env.ROWHOUND_PG_TLS_URL
+  describe.skipIf(!tlsUrl)("PostgreSQL over TLS (#16)", () => {
+    const tls = tlsUrl ? parsePostgresUrl(tlsUrl) : parsed
+    const connect = (changes: Record<string, string>) =>
+      postgresDriver.connect({ ...tls.config, ...changes }, tls.secrets, { readOnly: false })
+    // An address of the same server that its certificate does not cover.
+    const uncoveredHost = "127.0.0.2"
+
+    test(
+      "passes the conformance suite with verify-full and a client certificate",
+      async () => {
+        expect(tls.config.sslmode).toBe("verify-full")
+        expect(await conformanceFailures(tls.config, tls.secrets)).toEqual([])
+      },
+      30000,
+    )
+
+    test("encrypts the connection and sends the client certificate", async () => {
+      const session = await connect({})
+      try {
+        const rows = await session
+          .execute("SELECT ssl, client_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+          .fetch(1)
+        expect(rows).toEqual([
+          [
+            { kind: "boolean", value: true },
+            { kind: "text", value: "/CN=rowhound" },
+          ],
+        ])
+      } finally {
+        await session.close()
+      }
+    })
+
+    for (const sslmode of ["require", "verify-ca", "verify-full"]) {
+      test(`${sslmode} refuses a server that the CA file did not sign`, async () => {
+        // The client certificate did not sign the server's.
+        await expect(connect({ sslmode, sslrootcert: tls.config.sslcert! })).rejects.toMatchObject({
+          kind: "tls",
+        })
+      })
+    }
+
+    test("verify-full refuses a host that the certificate does not cover", async () => {
+      await expect(connect({ host: uncoveredHost })).rejects.toMatchObject({ kind: "tls" })
+    })
+
+    test("verify-ca accepts a host that the certificate does not cover", async () => {
+      const session = await connect({ host: uncoveredHost, sslmode: "verify-ca" })
+      await session.close()
+    })
+  })
+
+  // PgBouncer in transaction mode, in front of the PostgreSQL at ROWHOUND_PG_URL.
+  const pgBouncerUrl = process.env.ROWHOUND_PGBOUNCER_URL
+  describe.skipIf(!pgBouncerUrl)("PostgreSQL through PgBouncer (#16)", () => {
+    const bouncer = pgBouncerUrl ? parsePostgresUrl(pgBouncerUrl) : parsed
+    const config = { ...bouncer.config, noPreparedStatements: "true" }
+
+    test(
+      "passes the conformance suite with prepared statements disabled",
+      async () => {
+        expect(await conformanceFailures(config, bouncer.secrets)).toEqual([])
+      },
+      30000,
+    )
+
+    test("a read-only connection opens and refuses writes", async () => {
+      const session = await postgresDriver.connect(config, bouncer.secrets, { readOnly: true })
+      try {
+        await expect(
+          session.execute("CREATE TABLE rh_read_only (id INT)").rowsAffected(),
+        ).rejects.toMatchObject({ message: expect.stringContaining("read-only transaction") })
+      } finally {
+        await session.close()
+      }
+    })
+
+    test("a statement timeout stops a slow statement", async () => {
+      const session = await postgresDriver.connect(
+        { ...config, statementTimeout: "200" },
+        bouncer.secrets,
+        { readOnly: false },
+      )
+      try {
+        await expect(session.execute("SELECT pg_sleep(3)").fetch(1)).rejects.toMatchObject({
+          message: expect.stringContaining("statement timeout"),
+        })
+      } finally {
+        await session.close()
+      }
+    })
   })
 
   // An SSH server that reaches this PostgreSQL as "db.internal"; see START_BASTION in workflow.py.
@@ -431,15 +538,7 @@ if (pgUrl) {
           port: String(tunnel.localPort),
         }
         try {
-          const results = await runDriverConformance(postgresDriver, {
-            ...pgFixture,
-            setup: async () => ({
-              config,
-              secrets: parsed.secrets,
-              createWorker: () => new Worker(workerUrl),
-            }),
-          })
-          expect(results.filter((result) => !result.passed)).toEqual([])
+          expect(await conformanceFailures(config, parsed.secrets)).toEqual([])
         } finally {
           await tunnel.close()
         }
