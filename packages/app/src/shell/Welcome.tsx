@@ -42,7 +42,7 @@ export function Welcome(props: {
         <Text style={{ fontSize: 14, lineHeight: 21, color: props.theme().textMuted }}>
           {props.hasConnections
             ? "Click a connection in the sidebar, or add another one."
-            : "Open or create a SQLite or Zova file, or enter the details of a PostgreSQL server."}
+            : "Open or create a SQLite, DuckDB or Zova file, or enter the details of a PostgreSQL server."}
         </Text>
         <View style={{ display: "flex", flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 10 }}>
           <ActionButton

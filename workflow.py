@@ -166,7 +166,7 @@ def check(stage):
         run(ctx, "bash", "-c", START_TLS_POSTGRES, env=PG_ENV)
         run(ctx, "bash", "-c", START_BASTION)
         run(ctx, "bun", "install", "--frozen-lockfile")
-        for package in ("driver-api", "driver-sqlite", "driver-zova", "sql-syntax"):
+        for package in ("driver-api", "driver-duckdb", "driver-sqlite", "driver-zova", "sql-syntax"):
             run(ctx, "bun", "run", "--cwd", f"packages/{package}", "test")
         run(ctx, "bun", "run", "--cwd", "packages/driver-postgres", "test", env=PG_URLS)
 

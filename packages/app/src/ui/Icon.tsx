@@ -1,7 +1,9 @@
 import { For, Show } from "solid-js"
 import { View, type SystemAppearance } from "@solo/solid"
-// The SQLite and PostgreSQL logos come from simple-icons (CC0). The Zova logo is
+// The DuckDB, SQLite and PostgreSQL logos come from simple-icons (CC0). The Zova logo is
 // traced from Zova's own, with one file per colour.
+// @ts-expect-error Vite `?raw` virtual module
+import duckdbLogo from "../../../../assets/databases/duckdb.svg?raw"
 // @ts-expect-error Vite `?raw` virtual module
 import postgresLogo from "../../../../assets/databases/postgresql.svg?raw"
 // @ts-expect-error Vite `?raw` virtual module
@@ -95,6 +97,7 @@ type LogoLayer = { src: string } & Record<SystemAppearance, string>
 
 /** Each database's logo, by driver id, as shapes painted over each other. */
 const DATABASE_LOGOS: Record<string, readonly LogoLayer[]> = {
+  duckdb: [{ src: dataUrl(duckdbLogo), light: "#8a7a00", dark: "#fff000" }],
   sqlite: [{ src: dataUrl(sqliteLogo), light: "#0f6fa8", dark: "#4aa8e0" }],
   postgres: [{ src: dataUrl(postgresLogo), light: "#336791", dark: "#7ba6dc" }],
   zova: [

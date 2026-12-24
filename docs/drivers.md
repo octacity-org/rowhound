@@ -153,6 +153,14 @@ See `packages/driver-sqlite/test/conformance.test.ts` for a complete fixture.
   terminates the Worker and reconnects when the user cancels a query.
 - **Dialect:** `{ base: "sqlite", identifierQuotes: '`"[', quoteIdentifier }`.
 
+### One Worker for all sessions (`packages/driver-duckdb`)
+
+DuckDB lets a program open a file only once. A Worker per session, as for the
+other drivers, would open it again and fail. Its `worker.ts` calls
+`serveSharedDriver` instead of `serveDriver`, and the app passes its Worker
+through `shareWorker`, so all sessions run in one Worker. The driver therefore
+implements `session.cancel`: ending the Worker would end every other session.
+
 ### Network, TLS, and Secrets (`packages/driver-postgres`)
 
 For networked databases, declare `network` and `secretFields` on the `Driver`:

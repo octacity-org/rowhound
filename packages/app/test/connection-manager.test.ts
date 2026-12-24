@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { classifySshStderr, createDriverError, type Driver, type WorkerLike } from "@rowhound/driver-api"
 import { postgresDriver } from "@rowhound/driver-postgres"
+import { duckdbDriver } from "@rowhound/driver-duckdb"
 import { sqliteDriver } from "@rowhound/driver-sqlite"
 import { zovaDriver } from "@rowhound/driver-zova"
 import {
@@ -387,7 +388,7 @@ describe("Connection manager (#19)", () => {
     expect(tunnelClosed).toBe(true)
   })
 
-  test("maps .sqlite, .db, and .zova files from file dialog and file drop to connection drafts", async () => {
+  test("maps .sqlite, .db, .duckdb, and .zova files from file dialog and file drop to connection drafts", async () => {
     const sqliteDraft = connectionFromDatabaseFile("/tmp/app.sqlite")
     expect(sqliteDraft?.driverId).toBe("sqlite")
     expect(sqliteDraft?.name).toBe("app.sqlite")
@@ -402,6 +403,9 @@ describe("Connection manager (#19)", () => {
     expect(zovaDraft?.driverId).toBe("zova")
     expect(zovaDraft?.name).toBe("embeddings.zova")
     expect(zovaDraft?.readOnly).toBe(true)
+
+    const duckdbDraft = connectionFromDatabaseFile("/tmp/sales.duckdb")
+    expect(duckdbDraft).toMatchObject({ driverId: "duckdb", name: "sales.duckdb", readOnly: false })
 
     expect(connectionFromDatabaseFile("/tmp/readme.txt")).toBeNull()
 
@@ -424,6 +428,7 @@ describe("Connection manager (#19)", () => {
     for (const [driver, chosen, created] of [
       [sqliteDriver, "shop.db", "shop.db"],
       [sqliteDriver, "shop", "shop.sqlite"],
+      [duckdbDriver, "sales", "sales.duckdb"],
       [zovaDriver, "notes.zova", "notes.zova"],
       [zovaDriver, "notes.txt", "notes.txt.zova"],
     ] as const) {

@@ -3,13 +3,17 @@ import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createDriverError, type WorkerLike } from "@rowhound/driver-api"
+import { createDriverError, shareWorker, type WorkerLike } from "@rowhound/driver-api"
+import { createSqlDocument } from "@rowhound/sql-syntax"
+import { duckdbDriver } from "@rowhound/driver-duckdb"
 import { sqliteDriver } from "@rowhound/driver-sqlite"
 import type { SavedConnection } from "../src/connections/store"
+import { findDriverSyntaxError } from "../src/editor/syntax-error"
 import type { QueryHistoryInput } from "../src/history"
 import { DEFAULT_RESULT_LIMITS, type ResultLimits } from "../src/results/result-set"
 import { createWorkspace, type AskOptions, type Workspace } from "../src/workspace/workspace"
 
+const duckdbWorkerUrl = new URL("../../driver-duckdb/src/worker.ts", import.meta.url).href
 const sqliteWorkerUrl = new URL("../../driver-sqlite/src/worker.ts", import.meta.url).href
 
 let dir: string
@@ -491,6 +495,18 @@ describe("transactions", () => {
     await running
   })
 
+  test("quitting stops a running statement, which would keep the app from ending", async () => {
+    await workspace.connect(saved())
+    const running = run(
+      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n; SELECT 1",
+    )
+    await Bun.sleep(50)
+    expect(await workspace.confirmQuit()).toBe(true)
+    await running
+    expect(workspace.activeTab()!.view().running).toBe(false)
+    expect(workspace.activeTab()!.view().results).toHaveLength(1)
+  })
+
   test("closing a tab with an open transaction asks what to do with it", async () => {
     await workspace.connect(saved())
     await workspace.newTab()
@@ -505,5 +521,80 @@ describe("transactions", () => {
     const [result] = await run("SELECT id FROM t")
     const outcome = result!.outcome()
     expect(outcome.kind === "rows" && outcome.rows.rows.length).toBe(1)
+  })
+})
+
+describe("DuckDB", () => {
+  const duckdb = () => saved({ id: "duck", driverId: "duckdb", config: { path: join(dir, "test.duckdb") } })
+
+  beforeEach(async () => {
+    await duckdbDriver.createDatabase!(join(dir, "test.duckdb"))
+    const createWorker = shareWorker(() => new Worker(duckdbWorkerUrl) as unknown as WorkerLike)
+    workspace = createWorkspace({
+      drivers: [duckdbDriver],
+      loadSecrets: async () => ({}),
+      createWorker,
+      resultLimits: () => resultLimits,
+      recordHistory: (entry) => recordHistory(entry),
+      selectSavePath: async () => savePath,
+      ask: async () => 0,
+    })
+  })
+
+  test("runs statements in tabs that share the file, and browses it", async () => {
+    await workspace.connect(duckdb())
+    await run("CREATE TABLE t (id INTEGER); INSERT INTO t SELECT * FROM range(3)")
+    expect(workspace.activeTab()!.view().results.map((each) => each.outcome())).toMatchObject([
+      { kind: "command", rowsAffected: null },
+      { kind: "command", rowsAffected: 3 },
+    ])
+    await workspace.newTab()
+    const [result] = await run("FROM t SELECT * EXCLUDE (id), id * 2 AS twice")
+    const outcome = result!.outcome()
+    expect(outcome.kind === "rows" && outcome.rows.rows.length).toBe(3)
+
+    const session = await workspace.activeTab()!.connection.driverConnection.metadata()
+    expect(await session.introspect.objects("main")).toEqual([
+      { schema: "main", name: "t", kind: "table" },
+    ])
+  })
+
+  test("commits only when asked in manual commit mode", async () => {
+    await workspace.connect(duckdb())
+    await run("CREATE TABLE t (id INTEGER)")
+    workspace.setAutoCommit(false)
+    await run("INSERT INTO t VALUES (1)")
+    expect(workspace.activeTab()!.view().session.transactionState).toBe("open")
+    await workspace.rollback()
+    expect(workspace.activeTab()!.view().session.transactionState).toBe("idle")
+    const [result] = await run("SELECT * FROM t")
+    const outcome = result!.outcome()
+    expect(outcome.kind === "rows" && outcome.rows.rows.length).toBe(0)
+  })
+
+  test("points at an error in the script", async () => {
+    await workspace.connect(duckdb())
+    const results = await run("SELECT 1;\nSELECT 'é' FROM missing")
+    expect(results.at(-1)!.outcome()).toMatchObject({
+      kind: "error",
+      message: expect.stringContaining("(line 2, column 17)"),
+    })
+  })
+
+  test("finds the syntax error of the statement at the caret with DuckDB's parser", async () => {
+    await workspace.connect(duckdb())
+    const { connection } = workspace.activeTab()!
+    const find = async (text: string, offset = text.length) => {
+      const document = createSqlDocument(duckdbDriver.dialect, text)
+      const error = await findDriverSyntaxError(connection, document, offset)
+      return error && { ...error, marked: text.slice(error.from, error.to) }
+    }
+    expect(await find("SELECT 1;\nSELECT 'é😀' form t;")).toMatchObject({
+      marked: "t",
+      message: expect.stringContaining("syntax error"),
+    })
+    expect(await find("SELECT 1;\nSELECT 'é' form t;", 3)).toBeNull()
+    expect(await find("FROM missing SELECT * EXCLUDE (id)")).toBeNull()
+    expect(await find("")).toBeNull()
   })
 })

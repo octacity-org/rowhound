@@ -1,0 +1,17 @@
+{
+  "name": "@rowhound/driver-duckdb",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./worker": "./src/worker.ts"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "2.0.1-r.2",
+    "@duckdb/node-bindings": "2.0.1-r.2",
+    "@rowhound/driver-api": "workspace:*"
+  },
+  "scripts": {
+    "test": "bun test"
+  }
+}
