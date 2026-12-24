@@ -43,17 +43,6 @@ jobs:
           AUTH_TYPE: scram-sha-256
         ports:
         - 6432:5432
-      openssh:
-        image: lscr.io/linuxserver/openssh-server:latest
-        env:
-          PUID: '1000'
-          PGID: '1000'
-          TZ: Etc/UTC
-          USER_NAME: tunnel
-          USER_PASSWORD: tunnel_test_password
-          PASSWORD_ACCESS: 'true'
-        ports:
-        - 2222:2222
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

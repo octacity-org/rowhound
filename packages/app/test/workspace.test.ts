@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { WorkerLike } from "@rowhound/driver-api"
+import { createDriverError, type WorkerLike } from "@rowhound/driver-api"
 import { sqliteDriver } from "@rowhound/driver-sqlite"
 import type { SavedConnection } from "../src/connections/store"
 import type { QueryHistoryInput } from "../src/history"
@@ -15,7 +15,7 @@ const sqliteWorkerUrl = new URL("../../driver-sqlite/src/worker.ts", import.meta
 let dir: string
 let workspace: Workspace
 let questions: AskOptions[]
-let answer: string
+let answer: string | Error
 let resultLimits: ResultLimits
 let savePath: string | null
 let history: QueryHistoryInput[]
@@ -64,6 +64,7 @@ beforeEach(() => {
     selectSavePath: async () => savePath,
     async ask(options) {
       questions.push(options)
+      if (answer instanceof Error) throw answer
       return options.buttons.indexOf(answer)
     },
   })
@@ -414,6 +415,24 @@ describe("transactions", () => {
     expect(states()).toEqual(["idle"])
   })
 
+  test("cancelling an SSH question is not shown as an error", async () => {
+    workspace = createWorkspace({
+      drivers: [{ ...sqliteDriver, network: { hostField: "host", portField: "port" } }],
+      loadSecrets: async () => ({}),
+      createWorker: () => new Worker(sqliteWorkerUrl) as unknown as WorkerLike,
+      createSshTunnel: async () => {
+        throw createDriverError("cancelled", "SSH connection cancelled")
+      },
+      resultLimits: () => resultLimits,
+      recordHistory,
+      selectSavePath: async () => null,
+      ask: async () => 0,
+    })
+    await workspace.connect(saved({ ssh: { enabled: true, host: "bastion" } }))
+    expect(workspace.connectError()).toBeNull()
+    expect(workspace.notice()).toBe("Test: SSH connection cancelled")
+  })
+
   test("closing the window asks about every open transaction before ending any", async () => {
     await workspace.connect(saved())
     expect(await workspace.confirmQuit()).toBe(true)
@@ -435,6 +454,28 @@ describe("transactions", () => {
       "Query 2 has an open transaction",
     ])
     expect(states()).toEqual(["idle", "idle"])
+  })
+
+  test("quitting while the closing question is open does not ask again", async () => {
+    await workspace.connect(saved())
+    await run("BEGIN; DELETE FROM t WHERE id = 1")
+    answer = "Roll back"
+    expect(await Promise.all([workspace.confirmQuit(), workspace.confirmQuit()])).toEqual([true, true])
+    expect(questions.length).toBe(1)
+    // The answer is not kept for the next time.
+    await run("BEGIN")
+    answer = "Cancel"
+    expect(await workspace.confirmQuit()).toBe(false)
+    expect(questions.length).toBe(2)
+  })
+
+  test("quitting does nothing while another question is open", async () => {
+    await workspace.connect(saved())
+    await run("BEGIN; DELETE FROM t WHERE id = 1")
+    // Solo shows one alert at a time and rejects the next.
+    answer = new Error("an alert is already open")
+    expect(await workspace.confirmQuit()).toBe(false)
+    expect(states()).toEqual(["open"])
   })
 
   test("closing the window waits for a running statement in a transaction", async () => {

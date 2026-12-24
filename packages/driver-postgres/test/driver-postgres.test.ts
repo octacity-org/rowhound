@@ -1,5 +1,14 @@
-import { describe, expect, test } from "bun:test"
-import { runDriverConformance, type ConformanceFixture, type Session } from "@rowhound/driver-api"
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import {
+  createSystemSshTunnel,
+  runDriverConformance,
+  type ConformanceFixture,
+  type Session,
+  type SshPrompt,
+} from "@rowhound/driver-api"
 import {
   buildPostgresOptions,
   createPgQueryHandle,
@@ -365,6 +374,98 @@ if (pgUrl) {
       },
       30000,
     )
+  })
+
+  // An SSH server that reaches this PostgreSQL as "db.internal"; see START_BASTION in workflow.py.
+  const sshUrl = process.env.ROWHOUND_SSH_URL ? new URL(process.env.ROWHOUND_SSH_URL) : null
+  describe.skipIf(!sshUrl)("PostgreSQL through an SSH tunnel (#17)", () => {
+    let dir: string
+    let knownHostsFile: string
+    let prompts: SshPrompt[]
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), "rowhound-known-hosts-"))
+      knownHostsFile = join(dir, "known_hosts")
+    })
+    afterAll(() => rmSync(dir, { recursive: true, force: true }))
+    beforeEach(() => {
+      prompts = []
+    })
+
+    const openTunnel = (answer: string | null, password = sshUrl!.password) =>
+      createSystemSshTunnel(
+        {
+          config: {
+            host: sshUrl!.hostname,
+            port: Number(sshUrl!.port),
+            user: sshUrl!.username,
+            knownHostsFile,
+          },
+          secrets: { password },
+          remoteHost: "db.internal",
+          remotePort: Number(parsed.config.port),
+          onDrop: () => {},
+        },
+        {
+          async onPrompt(prompt) {
+            prompts.push(prompt)
+            return answer
+          },
+        },
+      )
+
+    test("does not connect to an unknown server that the user rejects", async () => {
+      await expect(openTunnel(null)).rejects.toMatchObject({ kind: "cancelled" })
+      expect(prompts.map((prompt) => prompt.kind)).toEqual(["host-key"])
+      expect(prompts[0]!.message).toContain("SHA256:")
+      expect(existsSync(knownHostsFile)).toBe(false)
+    })
+
+    test(
+      "passes the conformance suite after the user accepts the server",
+      async () => {
+        const tunnel = await openTunnel("yes")
+        expect(prompts.map((prompt) => prompt.kind)).toEqual(["host-key"])
+        const config = {
+          ...parsed.config,
+          host: tunnel.localHost,
+          port: String(tunnel.localPort),
+        }
+        try {
+          const results = await runDriverConformance(postgresDriver, {
+            ...pgFixture,
+            setup: async () => ({
+              config,
+              secrets: parsed.secrets,
+              createWorker: () => new Worker(workerUrl),
+            }),
+          })
+          expect(results.filter((result) => !result.passed)).toEqual([])
+        } finally {
+          await tunnel.close()
+        }
+      },
+      30000,
+    )
+
+    test("asks for the password when the server refuses the saved one", async () => {
+      const tunnel = await openTunnel(sshUrl!.password, "wrong")
+      await tunnel.close()
+      expect(prompts.map((prompt) => prompt.kind)).toEqual(["secret"])
+    })
+
+    test("refuses a server whose key has changed, without asking", async () => {
+      const saved = readFileSync(knownHostsFile, "utf8")
+      const other = join(dir, "other")
+      Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other])
+      const key = readFileSync(`${other}.pub`, "utf8").split(" ").slice(0, 2).join(" ")
+      writeFileSync(knownHostsFile, `[${sshUrl!.hostname}]:${sshUrl!.port} ${key}\n`)
+      try {
+        await expect(openTunnel("yes")).rejects.toMatchObject({ kind: "tls" })
+        expect(prompts).toEqual([])
+      } finally {
+        writeFileSync(knownHostsFile, saved)
+      }
+    })
   })
 
   describe("PostgreSQL session with an unfinished result", () => {

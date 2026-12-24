@@ -1,4 +1,5 @@
 import { builtinModules } from "node:module"
+import { fileURLToPath } from "node:url"
 import { defineConfig } from "vite"
 import { solidUniversal } from "@solo/solid/vite"
 import { zovaNativePath } from "./zova-native.ts"
@@ -9,7 +10,14 @@ const workerBuiltins = [
   ...builtinModules,
 ]
 
+/** What a normal build runs to answer `ssh`. A package's executable does it itself. */
+const askpassScript =
+  process.env.ROWHOUND_PACKAGE === "1"
+    ? ""
+    : fileURLToPath(new URL("../driver-api/src/askpass.ts", import.meta.url))
+
 export default defineConfig({
+  define: { "process.env.ROWHOUND_ASKPASS_SCRIPT": JSON.stringify(askpassScript) },
   plugins: [solidUniversal(), zovaNativePath("app")],
   worker: {
     format: "es",

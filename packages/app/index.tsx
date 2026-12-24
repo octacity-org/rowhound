@@ -15,6 +15,8 @@ import {
   ConnectionManager,
   type ConnectionManagerActions,
 } from "./src/connections/ConnectionManager"
+import { createSshPrompts, promptingSshTunnel } from "./src/connections/ssh-prompts"
+import { SshPromptDialog } from "./src/connections/SshPromptDialog"
 import { createConnectionStore, type SavedConnection } from "./src/connections/store"
 import { openQueryHistory, type QueryHistoryStore } from "./src/history"
 import { SettingsDialog } from "./src/settings/SettingsDialog"
@@ -52,7 +54,10 @@ function createWorkerForDriver(driverId: string): WorkerLike | undefined {
   return undefined
 }
 
-/** Asks about open transactions before the window closes. Set once the app has its workspace. */
+/**
+ * Asks about open transactions before the window closes or the app quits. Set
+ * once the app has its workspace.
+ */
 let confirmQuit = async () => true
 
 function RowhoundApp() {
@@ -87,10 +92,12 @@ function RowhoundApp() {
   }
   const [historyOpen, setHistoryOpen] = createSignal(false)
 
+  const sshPrompts = createSshPrompts()
   const workspace = createWorkspace({
     drivers: DRIVERS,
     loadSecrets: store.loadSecrets,
     createWorker: createWorkerForDriver,
+    createSshTunnel: promptingSshTunnel(sshPrompts.ask),
     resultLimits: () => resultLimits(settings),
     recordHistory: (entry) => history().record(entry),
     selectSavePath: (suggestedName) => selectSavePath({ suggestedName }),
@@ -192,6 +199,7 @@ function RowhoundApp() {
             onClose={() => setHistoryOpen(false)}
             theme={theme}
           />
+          <SshPromptDialog prompts={sshPrompts} theme={theme} />
         </>
       }
     />
@@ -205,9 +213,12 @@ const root = render(() => <RowhoundApp />, {
   height: 800,
   minWidth: 760,
   minHeight: 480,
-  // Solo does not call this for Cmd+Q; the databases then roll open transactions back.
   async onCloseRequest() {
     if (await confirmQuit()) root.closeWindow()
+  },
+  // Cmd+Q, Quit menu items, and logging out of macOS.
+  async onQuitRequest() {
+    if (await confirmQuit()) root.quitApplication()
   },
   // The app draws its own title bar on macOS. Elsewhere this would remove the window's buttons.
   ...(process.platform === "darwin"

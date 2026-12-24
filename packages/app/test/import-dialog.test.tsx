@@ -118,6 +118,8 @@ describe("importing connections (#20)", () => {
       expect(fields.get("field-input-host")!.value).toBe("db.example.com")
       expect(fields.get("field-input-port")!.value).toBe("5432")
       expect(fields.get("field-input-password")!.value).toBe("pw")
+      expect(fields.get("field-input-password")!.masked).toBe(true)
+      expect(fields.get("field-input-host")!.masked).toBeFalsy()
       // The URL holds the password, so it does not stay on screen.
       expect(fields.get("connection-url-input")!.value).toBe("")
     } finally {

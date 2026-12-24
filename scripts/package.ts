@@ -47,8 +47,16 @@ async function compile(outfile: string) {
       ["bun", "run", "--cwd", "packages/app", "vite", "build", "--outDir", bundle, "--emptyOutDir"],
       { ROWHOUND_PACKAGE: "1", SOLO_AUTOMATION: "" },
     )
+    // `ssh` starts the executable again to ask for a password; see driver-api/src/askpass.ts.
+    const askpass = join(root, "packages/driver-api/src/askpass.ts")
+    writeFileSync(
+      join(bundle, "launcher.js"),
+      `if (process.env.ROWHOUND_ASKPASS) await import(${JSON.stringify(askpass)})
+else await import("./index.js")
+`,
+    )
     // On macOS the app itself runs in a Worker, which Bun embeds only as an entry of its own.
-    const entries = ["index.js", ...(process.platform === "darwin" ? ["index.app.js"] : [])]
+    const entries = ["launcher.js", ...(process.platform === "darwin" ? ["index.app.js"] : [])]
     const windows = [
       "--windows-hide-console",
       `--windows-icon=${join(icons, "rowhound.ico")}`,

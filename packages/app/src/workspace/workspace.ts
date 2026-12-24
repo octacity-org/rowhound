@@ -248,8 +248,10 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       setNotice(null)
       await opened.schema.loadSchemas()
     } catch (error) {
-      setNotice(null)
-      setConnectError(`${saved.name}: ${toDriverError(error).message}`)
+      const { kind, message } = toDriverError(error)
+      // Only the user cancels here, so that is no error to show.
+      setNotice(kind === "cancelled" ? `${saved.name}: ${message}` : null)
+      if (kind !== "cancelled") setConnectError(`${saved.name}: ${message}`)
       await connection?.driverConnection.close().catch(() => undefined)
     } finally {
       connecting.delete(saved.id)
@@ -515,7 +517,16 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     return buttons[clicked] === "Roll back" ? "rollback" : null
   }
 
-  async function confirmQuit(): Promise<boolean> {
+  /** Closing the window and quitting can both ask at once; they share one answer. */
+  let quitting: Promise<boolean> | undefined
+  function confirmQuit(): Promise<boolean> {
+    quitting ??= endTransactions().finally(() => {
+      quitting = undefined
+    })
+    return quitting
+  }
+
+  async function endTransactions(): Promise<boolean> {
     const open = tabs.filter((tab) => tab.connection.sessions.checkClose(tab.id).needsConfirmation)
     const resolutions: ["commit" | "rollback", TabRecord][] = []
     for (const tab of open) {
@@ -524,7 +535,8 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
         setNotice(`${tab.title} is running a query. Cancel it before quitting.`)
         return false
       }
-      const resolution = await askResolution(tab, "Quitting ends the transaction.")
+      // Solo rejects an alert while another is open. That one needs an answer first.
+      const resolution = await askResolution(tab, "Quitting ends the transaction.").catch(() => null)
       if (!resolution) return false
       resolutions.push([resolution, tab])
     }

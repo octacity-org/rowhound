@@ -217,6 +217,8 @@ export interface TextFieldProps {
   /** Runs when Enter is pressed. */
   onSubmit?: () => void
   placeholder?: string
+  /** Draws a bullet for each character, for passwords. */
+  masked?: boolean
   testId?: string
 }
 
@@ -226,6 +228,7 @@ export function TextField(props: TextFieldProps) {
       testId={props.testId}
       value={props.value}
       placeholder={props.placeholder}
+      masked={props.masked}
       onChange={(event) => props.onChange(event.value ?? "")}
       onSubmit={() => props.onSubmit?.()}
       theme={soloTheme(props.theme())}

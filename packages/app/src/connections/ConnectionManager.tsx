@@ -34,6 +34,8 @@ import {
   type ConnectionFormTab,
 } from "./form"
 import { ImportDialog } from "./ImportDialog"
+import { createSshPrompts, promptingSshTunnel } from "./ssh-prompts"
+import { SshPromptDialog } from "./SshPromptDialog"
 import {
   SSH_SECRET_FIELDS,
   type ConnectionFolder,
@@ -63,7 +65,7 @@ export interface ConnectionManagerProps {
   onReady?: (actions: ConnectionManagerActions) => void
   /** Factory creating a Worker for the given driver id (used by Test through DriverConnection). */
   createWorkerForDriver?: (driverId: string) => WorkerLike | undefined
-  /** Optional override for SSH tunnel creation (defaults to `createSystemSshTunnel`). */
+  /** Optional override for SSH tunnel creation (defaults to one that asks in the form's dialog). */
   createSshTunnel?: SshTunnelFactory
   /** Optional override for reading the user's PostgreSQL files. */
   findImportable?: (saved: readonly SavedConnection[]) => ImportableConnection[]
@@ -73,6 +75,8 @@ export function ConnectionManager(props: ConnectionManagerProps) {
   const defaultDriver = props.drivers[0]
   const theme = props.theme
   const [formOpen, setFormOpen] = createSignal(false)
+  /** What `ssh` asks while the form tests a connection. */
+  const sshPrompts = createSshPrompts()
   const [newFileOpen, setNewFileOpen] = createSignal(false)
   const [importOpen, setImportOpen] = createSignal(false)
   const [url, setUrl] = createSignal("")
@@ -198,7 +202,7 @@ export function ConnectionManager(props: ConnectionManagerProps) {
     setActiveTab("General")
     setTestResult(null)
     setErrors([])
-    // Never prefill stored secrets into plain-text <input> fields; only track which fields have a stored value.
+    // Never prefill stored secrets into <input> fields; only track which fields have a stored value.
     setSecrets({})
     setStoredSecretFields(new Set())
 
@@ -341,7 +345,10 @@ export function ConnectionManager(props: ConnectionManagerProps) {
             return w
           }
         : undefined,
-      createSshTunnel: props.createSshTunnel,
+      createSshTunnel:
+        props.createSshTunnel ??
+        // Closing the form gives up on the test.
+        promptingSshTunnel(async (prompt) => (formOpen() ? sshPrompts.ask(prompt) : null)),
     })
     setTesting(false)
     setTestResult(result)
@@ -490,6 +497,7 @@ export function ConnectionManager(props: ConnectionManagerProps) {
         theme={theme}
         testId={testId}
         value={secrets()[fieldName] ?? ""}
+        masked
         placeholder={
           storedSecretFields().has(fieldName) ? "Saved (leave blank to keep)" : placeholder
         }
@@ -1179,7 +1187,11 @@ export function ConnectionManager(props: ConnectionManagerProps) {
         theme={soloTheme(theme())}
         style={{ width: 500, backgroundColor: theme().raisedBg }}
       >
-        <Show when={formOpen()}>{connectionForm()}</Show>
+        <Show when={formOpen()}>
+          {connectionForm()}
+          {/* Inside the form's dialog, which would close at a click in a separate one. */}
+          <SshPromptDialog prompts={sshPrompts} theme={theme} />
+        </Show>
       </Dialog>
 
       <ImportDialog

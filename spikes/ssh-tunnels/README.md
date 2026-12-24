@@ -162,6 +162,35 @@ administrator PowerShell.
 The check spawns a path that doesn't exist. The client was not uninstalled
 from this machine.
 
+## macOS, with the packaged app as the helper
+
+Run on macOS 15 (arm64) with the built-in `OpenSSH_9.9p2`, Bun 1.5.0, from a
+script outside this folder. The server was an existing Linux machine on a
+private network, not the containers above, so nothing was set up or changed on
+it. The helper was the packaged `Rowhound.app` executable itself.
+
+**How one executable does both jobs.** A small entry file runs before Solo's
+own. If Rowhound's variable for the helper is set in the environment, it sends
+the prompt to the running Rowhound over a local socket, prints the answer and
+exits. Otherwise it imports Solo's entry and the app starts as usual.
+
+| Check | Result |
+|---|---|
+| Helper answers a prompt | ✓ about 20 ms (0.8 s on the very first start) |
+| Helper opens a window or a Dock entry | ✓ neither, also while it waits for an answer |
+| Helper is cancelled, or Rowhound is gone | ✓ exits 1 |
+| Normal start of the same executable | ✓ the app starts and creates its window |
+| Unknown host key, the user says no | ✓ fails: `Host key verification failed.` |
+| Unknown host key, the user says yes | ✓ up, the key is saved, data came through the tunnel |
+| Known host key | ✓ up, nothing asked |
+| Changed host key | ✓ refused, nothing asked, the known_hosts file is unchanged |
+| Local port taken | ✓ `ssh` exits, and `Entering interactive session.` never comes |
+| Password question | ✓ reaches the helper. `ssh` was then stopped, so no password was sent |
+| Passphrase of a key (`ssh-keygen -y`, local) | ✓ unlocks with the right one, fails when cancelled |
+
+Not run on macOS: a completed password login, a one-time code, `ProxyJump`,
+and recovery after a drop.
+
 ## For @ata-sesli
 
 1. **How to tell the tunnel is up.** Options:
@@ -187,9 +216,10 @@ from this machine.
 
 ## Not covered
 
-- macOS was not run.
+- macOS ran only the checks listed in its own section.
 - Linux ran in Docker, not on a Linux desktop. It had no recovery checks,
   since those need `docker` on the host.
-- None of this ran inside the compiled Rowhound executable. Only the askpass
-  helper was compiled.
+- On Windows and Linux, none of this ran inside the compiled Rowhound
+  executable. Only the askpass helper was compiled. On macOS the packaged app
+  was the helper, but a script started `ssh`.
 - The Windows SSH agent was not run (the service is disabled; see above).

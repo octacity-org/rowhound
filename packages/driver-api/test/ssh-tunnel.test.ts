@@ -57,7 +57,7 @@ function createInMemoryWorker(driver: Driver): WorkerLike {
 }
 
 describe("buildSshArgs", () => {
-  test("builds ssh -N -L args with ExitOnForwardFailure and StrictHostKeyChecking=yes", () => {
+  test("builds ssh -N -L args with ExitOnForwardFailure, asking about unknown servers", () => {
     const args = buildSshArgs({
       sshHost: "bastion.example.com",
       sshPort: 2222,
@@ -72,7 +72,11 @@ describe("buildSshArgs", () => {
     expect(args).toContain("-L")
     expect(args).toContain("127.0.0.1:45123:db.internal:5432")
     expect(args).toContain("ExitOnForwardFailure=yes")
-    expect(args).toContain("StrictHostKeyChecking=yes")
+    expect(args).toContain("StrictHostKeyChecking=ask")
+    // Readiness is read from this output, and a shared connection would not give it.
+    expect(args).toContain("LogLevel=DEBUG1")
+    expect(args).toContain("ControlMaster=no")
+    expect(args).toContain("ControlPath=none")
     expect(args).toContain("-p")
     expect(args).toContain("2222")
     expect(args).toContain("-i")
@@ -111,6 +115,22 @@ describe("classifySshStderr and missingSshMessage", () => {
     expect(
       classifySshStderr("channel 1: open failed: connect failed: Connection refused"),
     ).toMatchObject({ kind: "connection-lost" })
+  })
+
+  test("explains a changed server key and names the known_hosts line", () => {
+    const error = classifySshStderr(
+      [
+        "@@@@@@@@@@@",
+        "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @",
+        "@@@@@@@@@@@",
+        "Offending ED25519 key in /home/u/.ssh/known_hosts:12",
+        "Host key verification failed.",
+      ].join("\r\n"),
+    )
+    expect(error.kind).toBe("tls")
+    expect(error.message).toContain("has changed")
+    expect(error.message).toContain("/home/u/.ssh/known_hosts:12")
+    expect(error.message).not.toContain("@@@")
   })
 
   test("provides Windows install instructions when ssh is missing on win32", () => {

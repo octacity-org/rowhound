@@ -78,19 +78,27 @@ SERVICES = {
         },
         ports=["6432:5432"],
     ),
-    "openssh": GitHubContainer(
-        image="lscr.io/linuxserver/openssh-server:latest",
-        env={
-            "PUID": "1000",
-            "PGID": "1000",
-            "TZ": "Etc/UTC",
-            "USER_NAME": "tunnel",
-            "USER_PASSWORD": "tunnel_test_password",
-            "PASSWORD_ACCESS": "true",
-        },
-        ports=["2222:2222"],
-    ),
 }
+
+# An SSH server that forwards ports, which ready-made images turn off. Only it knows the
+# name db.internal, which leads to the runner's PostgreSQL, so a test that connects to
+# that name went through the tunnel.
+START_BASTION = """
+set -euo pipefail
+docker build -t rowhound-bastion - <<'DOCKERFILE'
+FROM alpine:3.22
+RUN apk add --no-cache openssh && adduser -D tunnel \\
+ && echo "tunnel:tunnel_test_password" | chpasswd && ssh-keygen -A
+CMD ["/usr/sbin/sshd", "-D", "-e", "-o", "AllowTcpForwarding=yes"]
+DOCKERFILE
+docker run -d --name bastion --add-host db.internal:host-gateway -p 2222:22 rowhound-bastion
+for _ in $(seq 1 20); do
+  ssh-keyscan -p 2222 127.0.0.1 2>/dev/null | grep -q ssh- && exit 0
+  sleep 1
+done
+docker logs bastion
+exit 1
+"""
 
 # PostgreSQL with TLS and client certificates, which a service container cannot
 # start with: its certificates have to exist first.
@@ -127,6 +135,7 @@ PG_URLS = {
         "&sslkey=/tmp/pg-tls/client.key"
     ),
     "ROWHOUND_PGBOUNCER_URL": f"postgres://{PG_LOGIN}@127.0.0.1:6432/rowhound_test",
+    "ROWHOUND_SSH_URL": "ssh://tunnel:tunnel_test_password@127.0.0.1:2222",
 }
 
 
@@ -155,6 +164,7 @@ def check(stage):
     @stage.task(requires=[BUN], execution=github.job(services=SERVICES))
     def linux_test(ctx):
         run(ctx, "bash", "-c", START_TLS_POSTGRES, env=PG_ENV)
+        run(ctx, "bash", "-c", START_BASTION)
         run(ctx, "bun", "install", "--frozen-lockfile")
         for package in ("driver-api", "driver-sqlite", "driver-zova", "sql-syntax"):
             run(ctx, "bun", "run", "--cwd", f"packages/{package}", "test")

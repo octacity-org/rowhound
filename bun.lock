@@ -14,7 +14,7 @@
         "@rowhound/driver-sqlite": "workspace:*",
         "@rowhound/driver-zova": "workspace:*",
         "@rowhound/sql-syntax": "workspace:*",
-        "@solo/solid": "../../vendor/solo-solid-0.5.0.tgz",
+        "@solo/solid": "../../vendor/solo-solid-0.6.0.tgz",
         "solid-js": "2.0.6",
       },
       "devDependencies": {
@@ -70,7 +70,7 @@
     "@solidjs/babel-plugin": "2.0.5",
     "@solidjs/signals": "2.0.6",
     "@solidjs/universal": "2.0.6",
-    "@solo/native": "./vendor/solo-native-0.5.0.tgz",
+    "@solo/native": "./vendor/solo-native-0.6.0.tgz",
     "solid-js": "2.0.6",
   },
   "packages": {
@@ -262,9 +262,9 @@
 
     "@solidjs/universal": ["@solidjs/universal@2.0.6", "", { "peerDependencies": { "solid-js": "^2.0.6" } }, "sha512-AEx/Qw1EFj1PDBmF0vBw8EEApCNtrZxaaVXfIjDFn1Q9CY3WixzXm5zO0zeSuH2rzq2SpNZ/LaiGafOpFlYJSg=="],
 
-    "@solo/native": ["@solo/native@./vendor/solo-native-0.5.0.tgz", {}, "sha512-AciEaFLTmKSkX74uEjZbNc4VaGm7NNmFGYPXu8X1lWtL6YDIBx5iF6JVABmB5fWOsGwkbLOS7k+gx2LsJUsKIw=="],
+    "@solo/native": ["@solo/native@./vendor/solo-native-0.6.0.tgz", {}, "sha512-+DY/AeE/WCknsE+UFoW/zrJ4LIgyDjSMQW8YmtKjAAd4c1eJQyO3uZIOHsGgAeaC2QPFgJzlY0zUWQI0x7eI9g=="],
 
-    "@solo/solid": ["@solo/solid@../../vendor/solo-solid-0.5.0.tgz", { "dependencies": { "@babel/core": "^7", "@solidjs/babel-plugin": "2.0.0-rc.21", "@solidjs/universal": "2.0.0-rc.21", "@solo/native": "^0.5.0", "eventsource-parser": "^4.1.0", "solid-js": "2.0.0-rc.21" }, "bin": { "solo": "./dist/cli.js" } }, "sha512-0FxWbEmrRV0MjGFRZf4m9aRjUaI0z1eizyeKYv5YC6jih9qb/WsuMPqGUyyKFH7UPsCa31mm3wN/D+/iF8iVmQ=="],
+    "@solo/solid": ["@solo/solid@../../vendor/solo-solid-0.6.0.tgz", { "dependencies": { "@babel/core": "^7", "@solidjs/babel-plugin": "2.0.5", "@solidjs/universal": "2.0.6", "@solo/native": "^0.6.0", "eventsource-parser": "^4.1.0", "solid-js": "2.0.6" }, "bin": { "solo": "./dist/cli.js" } }, "sha512-JoD6C8WR3mopFHeaGyAA2CHrWTxRbx9IbfuTN3PbhgRf2scvMeMrp/35a/351K978luegu/gAxe3IqHASFKgOw=="],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 

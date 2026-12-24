@@ -48,7 +48,7 @@ install -Dm644 org.octacity.rowhound.png -t ~/.local/share/icons/hicolor/512x512
 ```
 
 `~/.local/bin` must be on your desktop session's `PATH`. Rowhound needs glibc
-2.43 or newer; `ldd --version` shows yours.
+2.35 or newer; `ldd --version` shows yours.
 
 **Windows.** Run the `.exe`; there is no installer. If Windows shows "Windows
 protected your PC", choose **More info**, then **Run anyway**. Windows 11 with
@@ -68,7 +68,7 @@ bun run start                       # builds the app and opens its window
 `bun run dev` runs the app with `solo dev`, which rebuilds it on changes.
 
 Solo is not on npm. Rowhound uses its
-[`v0.5.0` release](https://github.com/octacity-org/solo/releases/tag/v0.5.0):
+[`v0.6.0` release](https://github.com/octacity-org/solo/releases/tag/v0.6.0):
 the `@solo/solid` and `@solo/native` tarballs are in `vendor/`, and
 `bun install` runs `scripts/fetch-solo-native.ts`, which downloads this
 platform's native addon from the same release, checks its SHA-256 and puts it
@@ -83,19 +83,29 @@ the tag `v<version>`. The workflows in `.github/workflows` are generated from
 `workflow.py` with [OmniShip](https://github.com/octacity-org/omniship); run
 `omniship generate` after changing it.
 
+## SSH tunnels
+
+A connection can go through an SSH server. Rowhound runs your system's `ssh`, so
+your SSH config, keys, agent and jump hosts work as they do in a terminal. What
+`ssh` asks, such as whether to trust a new server or what your password is,
+appears in a Rowhound dialog. If you accept a new server, its key is saved in
+your `known_hosts` file. A server whose key has changed is always refused.
+
 ## Known limitations
 
-- **Quitting does not warn about open transactions.** Closing the window asks
-  whether to commit or roll back each open transaction. Quitting with Cmd+Q
-  (Ctrl+Q on Linux and Windows) or the Quit menu item does not ask, and the
-  database discards the uncommitted changes. Commit before you quit. Solo
-  cannot ask an app before it quits yet; see
-  [octacity-org/solo#219](https://github.com/octacity-org/solo/issues/219).
-
+- **Logging out of Linux or Windows does not warn about open transactions.**
+  Closing the window or quitting asks whether to commit or roll back each one.
+  Ending the desktop session there does not, and the database discards the
+  uncommitted changes.
 - **Cancel does not stop a running SQLite or Zova statement.** The app stops
   waiting for it, but the statement keeps running in the background until it
   finishes, and a write keeps the database file locked until then. PostgreSQL
   statements do stop.
+- **SSH tunnels depend on your SSH config.** If the host's entry has
+  `LocalForward` lines and one of their ports is taken, the connection fails.
+  On macOS, an app opened from the Finder has a short `PATH`, so a
+  `ProxyCommand` may need the full path of its program. If Rowhound crashes or
+  is force-quit, its `ssh` processes keep running.
 - **Completion does not read PostgreSQL's `search_path`.** Names without a
   schema are completed from `public`. It suggests common built-in functions, but
   not the functions defined in your database.

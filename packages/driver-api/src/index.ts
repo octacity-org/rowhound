@@ -75,5 +75,8 @@ export {
   type SshTunnelConfig,
   type SshTunnelFactory,
   type SshTunnelHandle,
+  type SshTunnelPromptOptions,
   type SshTunnelSecrets,
 } from "./ssh.ts"
+
+export { type SshPrompt, type SshPromptHandler } from "./askpass-server.ts"
