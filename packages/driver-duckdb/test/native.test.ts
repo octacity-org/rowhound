@@ -42,14 +42,25 @@ test("finds what DuckDB's installer puts in the home folder, newest version firs
   ])
 })
 
-// Before any other library is loaded: the system reuses a loaded one of the same name.
 test("names a library that does not load", () => {
   const folder = temporaryFolder()
   const broken = join(temporaryFolder(), libraryName)
   writeFileSync(broken, "not a library")
-  expect(() => loadWithLibrary(addon, [broken], folder)).toThrow(
-    expect.objectContaining({ kind: "other", message: expect.stringContaining(broken) }),
-  )
+  // Another process, because Linux reuses a library of the same name that this one has loaded.
+  const script = `
+    const { loadWithLibrary } = await import("./src/native.ts")
+    try {
+      loadWithLibrary(${JSON.stringify(addon)}, [${JSON.stringify(broken)}], ${JSON.stringify(folder)})
+      console.log("null")
+    } catch ({ kind, message }) {
+      console.log(JSON.stringify({ kind, message }))
+    }`
+  const run = Bun.spawnSync([process.execPath, "-e", script], { cwd: join(import.meta.dir, "..") })
+  expect(run.stderr.toString()).toBe("")
+  expect(JSON.parse(run.stdout.toString())).toEqual({
+    kind: "other",
+    message: expect.stringContaining(`${broken} did not load`),
+  })
 })
 
 test("loads a library that is installed away from the addon, and keeps one prepared folder", () => {
