@@ -79,8 +79,11 @@ else await import("./index.js")
       outfile,
     ])
   } finally {
-    rmSync(bundle, { recursive: true, force: true })
-    await run(["bun", "scripts/fetch-solo-native.ts"])
+    try {
+      await run(["bun", "scripts/fetch-solo-native.ts"])
+    } finally {
+      rmSync(bundle, { recursive: true, force: true })
+    }
   }
 }
 
