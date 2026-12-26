@@ -3,6 +3,8 @@ import {
   DriverConnection,
   encodeValue,
   serveDriver,
+  serveSharedDriver,
+  shareWorker,
   type Column,
   type Driver,
   type DriverError,
@@ -16,7 +18,10 @@ import {
 /**
  * In-memory Worker pair for deterministic host/worker protocol tests.
  */
-function createInMemoryWorker(driver: Driver): {
+function createInMemoryWorker(
+  driver: Driver,
+  serve: typeof serveDriver = serveDriver,
+): {
   worker: WorkerLike
   crash: (message?: string) => void
   terminated: () => boolean
@@ -42,7 +47,7 @@ function createInMemoryWorker(driver: Driver): {
     },
   }
 
-  serveDriver(driver, workerTarget)
+  serve(driver, workerTarget)
 
   const worker: WorkerLike = {
     postMessage(message: unknown) {
@@ -349,5 +354,98 @@ describe("DriverConnection", () => {
     expect(executeCount).toBe(1)
 
     await connection.close()
+  })
+})
+
+describe("shareWorker", () => {
+  function setup() {
+    const base = createFakeDriver()
+    const closed: string[] = []
+    const driver: Driver = {
+      ...base,
+      async connect(config, secrets, options) {
+        if (config.fail) throw { kind: "other", message: "cannot open" }
+        const session = await base.connect(config, secrets, options)
+        return {
+          ...session,
+          async close() {
+            closed.push(config.name!)
+          },
+        }
+      },
+    }
+    const workers: ReturnType<typeof createInMemoryWorker>[] = []
+    const createWorker = shareWorker(() => {
+      const created = createInMemoryWorker(driver, serveSharedDriver)
+      workers.push(created)
+      return created.worker
+    })
+    const lost: string[] = []
+    const connect = (config: Record<string, string>) =>
+      new DriverConnection({
+        createWorker,
+        config,
+        secrets: {},
+        onConnectionLost: () => lost.push(config.name!),
+      })
+    return { closed, connect, lost, workers }
+  }
+
+  test("runs the sessions of all connections in one Worker until the last one closes", async () => {
+    const { closed, connect, workers } = setup()
+    const a = connect({ name: "a" })
+    const b = connect({ name: "b" })
+    const [first, second] = await Promise.all([a.openSession(), b.openSession()])
+    expect(workers).toHaveLength(1)
+
+    const fromFirst = await first.execute("SELECT 1")
+    const fromSecond = await second.execute("SELECT 1")
+    expect(await fromFirst.fetch(1)).toEqual([[encodeValue(1), encodeValue("alice")]])
+    expect(await fromSecond.fetch(2)).toHaveLength(2)
+
+    await a.close()
+    await Bun.sleep(1)
+    expect(closed).toEqual(["a"])
+    expect(workers[0]!.terminated()).toBe(false)
+    expect(await fromSecond.fetch(5)).toHaveLength(1)
+
+    await b.close()
+    await Bun.sleep(1)
+    expect(closed).toEqual(["a", "b"])
+    expect(workers[0]!.terminated()).toBe(true)
+
+    const again = connect({ name: "c" })
+    await again.openSession()
+    expect(workers).toHaveLength(2)
+    await again.close()
+  })
+
+  test("ends the Worker after a failed connect, and closes a session that is dropped", async () => {
+    const { closed, connect, workers } = setup()
+    await expect(connect({ name: "x", fail: "yes" }).openSession()).rejects.toMatchObject({
+      message: "cannot open",
+    })
+    await Bun.sleep(1)
+    expect(workers[0]!.terminated()).toBe(true)
+
+    const kept = connect({ name: "kept" })
+    await kept.openSession()
+    const dropped = await connect({ name: "dropped" }).openSession()
+    dropped.markConnectionLost({ kind: "connection-lost", message: "gone" })
+    await Bun.sleep(1)
+    expect(closed).toEqual(["dropped"])
+    expect(workers[1]!.terminated()).toBe(false)
+    await kept.close()
+  })
+
+  test("reports a crashed Worker to every session and starts a new one", async () => {
+    const { connect, lost, workers } = setup()
+    await connect({ name: "a" }).openSession()
+    await connect({ name: "b" }).openSession()
+    workers[0]!.crash()
+    expect(lost).toEqual(["a", "b"])
+
+    await connect({ name: "c" }).openSession()
+    expect(workers).toHaveLength(2)
   })
 })

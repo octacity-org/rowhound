@@ -1,7 +1,7 @@
 # Rowhound
 
-A native desktop database client for PostgreSQL, SQLite and Zova, built on
-[Solo](https://github.com/octacity-org/solo) (TypeScript and Solid over GPUI).
+A native desktop database client for PostgreSQL, SQLite, DuckDB and Zova, built
+on [Solo](https://github.com/octacity-org/solo) (TypeScript and Solid over GPUI).
 It is in early development; see the
 [v1 roadmap](https://github.com/octacity-org/rowhound/issues/1).
 
@@ -91,6 +91,17 @@ your SSH config, keys, agent and jump hosts work as they do in a terminal. What
 appears in a Rowhound dialog. If you accept a new server, its key is saved in
 your `known_hosts` file. A server whose key has changed is always refused.
 
+## DuckDB
+
+Rowhound does not include DuckDB's library, which is over 60 MB. To open DuckDB
+files, install version 2 of it. The `duckdb` command alone is not enough.
+
+- **macOS:** `brew install duckdb`
+- **macOS and Linux:** `curl https://install.duckdb.org | DUCKDB_INSTALL=shared bash`
+- **Windows (PowerShell):** `$env:DUCKDB_INSTALL="shared"; irm https://install.duckdb.org/install.ps1 | iex`
+
+Then connect again; Rowhound does not need a restart.
+
 ## Known limitations
 
 - **Logging out of Linux or Windows does not warn about open transactions.**
@@ -113,6 +124,12 @@ your `known_hosts` file. A server whose key has changed is always refused.
 - **Completion does not read PostgreSQL's `search_path`.** Names without a
   schema are completed from `public`. It suggests common built-in functions, but
   not the functions defined in your database.
+
+- **A DuckDB file is open in one program at a time.** While Rowhound can write
+  to a file, other programs cannot open it, and the other way round. Two
+  Rowhound connections to one file must both be read-only or both not.
+- **DuckDB is only tested on macOS with Apple silicon.** Linux and Windows
+  should work the same way, but nobody has tried them yet.
 
 ## License
 

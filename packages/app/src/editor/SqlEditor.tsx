@@ -6,7 +6,7 @@ import type { QueryTab } from "../workspace/workspace"
 import { completionItems, loadNames } from "./completion"
 import { CompletionList } from "./CompletionList"
 import type { HighlightUpdate } from "./highlight"
-import { findSyntaxError } from "./syntax-error"
+import { driverChecksSyntax, findDriverSyntaxError, findSyntaxError } from "./syntax-error"
 
 /** How long typing must pause before the statement at the caret is checked. */
 const SYNTAX_CHECK_DELAY_MS = 400
@@ -109,7 +109,22 @@ export function SqlEditor(props: SqlEditorProps) {
 
   function checkSyntax() {
     const caret = tab.editor?.getSelections().at(-1)?.head ?? 0
-    const found = findSyntaxError(tab.highlighter.document, caret)
+    const { document } = tab.highlighter
+    if (!driverChecksSyntax(tab.connection)) {
+      showError(findSyntaxError(document, caret))
+      return
+    }
+    if (tab.view().session.state !== "ready") return
+    const checked = revision
+    void findDriverSyntaxError(tab.connection, document, caret).then(
+      (found) => {
+        if (checked === revision && tab.editor) showError(found)
+      },
+      () => {}, // Running the statement shows what is wrong with the connection.
+    )
+  }
+
+  function showError(found: SyntaxErrorSpan | null) {
     paint(tab.highlighter.setError(found))
     setError(found)
   }

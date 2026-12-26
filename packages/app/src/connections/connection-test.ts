@@ -191,7 +191,7 @@ export async function testConnection(input: TestConnectionInput): Promise<Connec
   }
 }
 
-export const DATABASE_FILE_EXTENSIONS = [".sqlite", ".db", ".zova"] as const
+export const DATABASE_FILE_EXTENSIONS = [".sqlite", ".db", ".duckdb", ".zova"] as const
 
 export function connectionFromDatabaseFile(filePath: string): SavedConnection | null {
   const trimmed = filePath.trim()
@@ -199,11 +199,11 @@ export function connectionFromDatabaseFile(filePath: string): SavedConnection | 
   const ext = extname(trimmed).toLowerCase()
   const name = basename(trimmed.replace(/\\/g, "/"))
 
-  if (ext === ".sqlite" || ext === ".db") {
+  if (ext === ".sqlite" || ext === ".db" || ext === ".duckdb") {
     return {
       id: crypto.randomUUID(),
       name,
-      driverId: "sqlite",
+      driverId: ext === ".duckdb" ? "duckdb" : "sqlite",
       config: { path: trimmed },
       readOnly: false,
       confirmWrites: false,

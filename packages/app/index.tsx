@@ -1,12 +1,15 @@
 import { createSignal } from "solid-js"
 import { join } from "node:path"
 import { appPaths, createSystemAppearance, render, selectSavePath, showAlert } from "@solo/solid"
-import type { WorkerLike } from "@rowhound/driver-api"
+import { shareWorker, type WorkerLike } from "@rowhound/driver-api"
+import { duckdbDriver } from "@rowhound/driver-duckdb"
 import { postgresDriver } from "@rowhound/driver-postgres"
 import { sqliteDriver } from "@rowhound/driver-sqlite"
 import { zovaDriver } from "@rowhound/driver-zova"
 // @ts-expect-error Vite `?worker&inline` virtual module
 import SqliteWorker from "../driver-sqlite/src/worker.ts?worker&inline"
+// @ts-expect-error Vite `?worker&inline` virtual module
+import DuckDbWorker from "../driver-duckdb/src/worker.ts?worker&inline"
 // @ts-expect-error Vite `?worker&inline` virtual module
 import PostgresWorker from "../driver-postgres/src/worker.ts?worker&inline"
 // @ts-expect-error Vite `?worker&inline` virtual module
@@ -39,11 +42,20 @@ import {
   WorkspaceHeader,
 } from "./src/workspace/WorkspaceView"
 
-const DRIVERS = [sqliteDriver, postgresDriver, zovaDriver] as const
+const DRIVERS = [sqliteDriver, duckdbDriver, postgresDriver, zovaDriver] as const
+
+// Where a package puts DuckDB's addon, to load it with the library that the user installed.
+Bun.env.ROWHOUND_DUCKDB_FOLDER = join(appPaths().data, "duckdb")
+
+/** DuckDB lets a file be open once per program, so all its sessions run in one Worker. */
+const createDuckDbWorker = shareWorker(() => new DuckDbWorker() as unknown as WorkerLike)
 
 function createWorkerForDriver(driverId: string): WorkerLike | undefined {
   if (driverId === "sqlite") {
     return new SqliteWorker() as unknown as WorkerLike
+  }
+  if (driverId === "duckdb") {
+    return createDuckDbWorker()
   }
   if (driverId === "postgres") {
     return new PostgresWorker() as unknown as WorkerLike

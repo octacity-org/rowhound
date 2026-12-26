@@ -36,6 +36,7 @@ export {
 } from "./protocol.ts"
 
 export { serveDriver } from "./worker.ts"
+export { serveSharedDriver, shareWorker } from "./shared-worker.ts"
 
 export {
   DEFAULT_MAX_SESSIONS,

@@ -135,6 +135,7 @@ interface TabRecord extends QueryTab {
 }
 
 const CONFIRM_TEXT_LIMIT = 500
+const QUIT_CANCEL_WAIT_MS = 2000
 
 /** Whether `parsePostgresQueryPlan` can read the plans of this connection's database. */
 export function canExplain(connection: OpenConnection): boolean {
@@ -553,7 +554,20 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
         tab.publish()
       }
     }
+    // The app would not end before a database that runs inside it has finished its statement.
+    await Promise.race([Promise.all(tabs.map(cancelStatement)), Bun.sleep(QUIT_CANCEL_WAIT_MS)])
     return true
+  }
+
+  async function cancelStatement(tab: TabRecord): Promise<void> {
+    if (!tab.running) return
+    tab.cancelled = true
+    closeResults(tab)
+    try {
+      await tab.handle?.cancel()
+    } catch (error) {
+      setNotice(toDriverError(error).message)
+    }
   }
 
   async function closeTab(tab: TabRecord): Promise<void> {
@@ -650,15 +664,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     },
     runAll: () => runActive((tab) => tab.highlighter.document.statements(), "Nothing to run"),
     async cancel() {
-      const tab = active
-      if (!tab?.running) return
-      tab.cancelled = true
-      closeResults(tab)
-      try {
-        await tab.handle?.cancel()
-      } catch (error) {
-        setNotice(toDriverError(error).message)
-      }
+      if (active) await cancelStatement(active)
     },
     commit: () => endTransaction("commit"),
     rollback: () => endTransaction("rollback"),
