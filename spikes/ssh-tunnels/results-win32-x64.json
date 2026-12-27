@@ -1,19 +1,19 @@
 {
   "platform": "win32-x64",
-  "bun": "1.4.5",
+  "bun": "1.5.0",
   "ssh": "OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2",
   "results": [
     {
       "group": "login",
       "check": "key with a passphrase, passphrase through askpass",
       "expected": "up, one passphrase prompt",
-      "outcome": "up: ready after 306 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 6191 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
         "Enter passphrase for key 'C:\\dev\\Octacity\\rowhound\\spikes\\ssh-tunnels\\work\\id_ed25519':"
       ],
       "stderr": "",
       "as_expected": true,
-      "ms": 605
+      "ms": 6460
     },
     {
       "group": "login",
@@ -27,7 +27,7 @@
       ],
       "stderr": "keyuser@localhost: Permission denied (publickey,password).",
       "as_expected": true,
-      "ms": 624
+      "ms": 660
     },
     {
       "group": "login",
@@ -39,19 +39,19 @@
       ],
       "stderr": "keyuser@localhost: Permission denied (publickey,password).",
       "as_expected": true,
-      "ms": 162
+      "ms": 158
     },
     {
       "group": "login",
       "check": "password login through askpass",
       "expected": "up, one password prompt",
-      "outcome": "up: ready after 154 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 151 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
         "pwuser@localhost's password:"
       ],
       "stderr": "",
       "as_expected": true,
-      "ms": 442
+      "ms": 410
     },
     {
       "group": "login",
@@ -63,13 +63,13 @@
       ],
       "stderr": "pwuser@localhost: Permission denied (publickey,password).",
       "as_expected": true,
-      "ms": 165
+      "ms": 158
     },
     {
       "group": "login",
       "check": "SSH agent",
       "expected": "up, no prompt",
-      "outcome": "not run: no agent (SSH_AUTH_SOCK unset)",
+      "outcome": "not run: the ssh-agent service is DISABLED on this machine (not changed)",
       "prompts": [],
       "stderr": "",
       "as_expected": null,
@@ -79,26 +79,26 @@
       "group": "login",
       "check": "host alias from an ssh config file",
       "expected": "up",
-      "outcome": "up: ready after 305 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 352 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
         "Enter passphrase for key 'C:\\dev\\Octacity\\rowhound\\spikes\\ssh-tunnels\\work\\id_ed25519':"
       ],
       "stderr": "",
       "as_expected": true,
-      "ms": 566
+      "ms": 609
     },
     {
       "group": "login",
       "check": "ProxyJump (bastion, then inner, then Postgres)",
       "expected": "up, a passphrase prompt per hop",
-      "outcome": "up: ready after 710 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 855 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
         "Enter passphrase for key 'C:\\dev\\Octacity\\rowhound\\spikes\\ssh-tunnels\\work\\id_ed25519':",
         "Enter passphrase for key 'C:\\dev\\Octacity\\rowhound\\spikes\\ssh-tunnels\\work\\id_ed25519':"
       ],
       "stderr": "",
       "as_expected": true,
-      "ms": 1363
+      "ms": 1247
     },
     {
       "group": "host key",
@@ -106,24 +106,24 @@
       "expected": "fails, the question reaches askpass",
       "outcome": "ssh exited (255) before the tunnel was up: Host key verification failed.",
       "prompts": [
-        "The authenticity of host '[localhost]:2222 ([::1]:2222)' can't be established.\nED25519 key fingerprint is SHA256:fvTe8CYw7zELetB8pRiY9GpuGxlQHVfXVv4oWpMypO0.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?"
+        "The authenticity of host '[localhost]:2222 ([::1]:2222)' can't be established.\nED25519 key fingerprint is SHA256:LJui44jbSD23bvf73LhJJZJnELlzXKz+x1NEFvkRS4Q.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?"
       ],
       "stderr": "Host key verification failed.",
       "as_expected": true,
-      "ms": 119
+      "ms": 107
     },
     {
       "group": "host key",
       "check": "unknown host key, user says yes",
       "expected": "up, the question reaches askpass",
-      "outcome": "up: ready after 304 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 352 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
-        "The authenticity of host '[localhost]:2222 ([::1]:2222)' can't be established.\nED25519 key fingerprint is SHA256:fvTe8CYw7zELetB8pRiY9GpuGxlQHVfXVv4oWpMypO0.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?",
+        "The authenticity of host '[localhost]:2222 ([::1]:2222)' can't be established.\nED25519 key fingerprint is SHA256:LJui44jbSD23bvf73LhJJZJnELlzXKz+x1NEFvkRS4Q.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?",
         "Enter passphrase for key 'C:\\dev\\Octacity\\rowhound\\spikes\\ssh-tunnels\\work\\id_ed25519':"
       ],
       "stderr": "",
       "as_expected": true,
-      "ms": 654
+      "ms": 631
     },
     {
       "group": "host key",
@@ -143,17 +143,17 @@
       "prompts": [],
       "stderr": "No ED25519 host key is known for [localhost]:2222 and you have requested strict checking. | Host key verification failed.",
       "as_expected": true,
-      "ms": 67
+      "ms": 58
     },
     {
       "group": "host key",
       "check": "changed host key",
-      "expected": "fails, never accepted",
+      "expected": "fails without asking",
       "outcome": "ssh exited (255) before the tunnel was up: Offending ED25519 key in C:\\\\dev\\\\Octacity\\\\rowhound\\\\spikes\\\\ssh-tunnels\\\\work\\\\known_hosts:1 | Host key for [localhost]:2222 has changed and you have requested strict checking. | Host key verification failed.",
       "prompts": [],
       "stderr": "Offending ED25519 key in C:\\\\dev\\\\Octacity\\\\rowhound\\\\spikes\\\\ssh-tunnels\\\\work\\\\known_hosts:1 | Host key for [localhost]:2222 has changed and you have requested strict checking. | Host key verification failed.",
       "as_expected": true,
-      "ms": 64
+      "ms": 56
     },
     {
       "group": "readiness and errors",
@@ -163,7 +163,7 @@
       "prompts": [],
       "stderr": "ssh: Could not resolve hostname no-such-host.invalid: Bilinen b\\366yle bir ana bilgisayar yok.",
       "as_expected": true,
-      "ms": 66
+      "ms": 56
     },
     {
       "group": "readiness and errors",
@@ -173,7 +173,7 @@
       "prompts": [],
       "stderr": "banner exchange: Connection to UNKNOWN port -1: Connection refused",
       "as_expected": true,
-      "ms": 2105
+      "ms": 2071
     },
     {
       "group": "readiness and errors",
@@ -183,19 +183,19 @@
       "prompts": [],
       "stderr": "pwuser@localhost: Permission denied (publickey,password).",
       "as_expected": true,
-      "ms": 117
+      "ms": 106
     },
     {
       "group": "readiness and errors",
       "check": "local port already in use (ExitOnForwardFailure=yes)",
       "expected": "fails at forwarding",
-      "outcome": "ssh exited (255) before the tunnel was up: bind [127.0.0.1]:58738: Permission denied | channel_setup_fwd_listener_tcpip: cannot listen to port: 58738 | Could not request local forwarding.",
+      "outcome": "ssh exited (255) before the tunnel was up: bind [127.0.0.1]:64650: Permission denied | channel_setup_fwd_listener_tcpip: cannot listen to port: 64650 | Could not request local forwarding.",
       "prompts": [
         "Enter passphrase for key 'C:\\dev\\Octacity\\rowhound\\spikes\\ssh-tunnels\\work\\id_ed25519':"
       ],
-      "stderr": "bind [127.0.0.1]:58738: Permission denied | channel_setup_fwd_listener_tcpip: cannot listen to port: 58738 | Could not request local forwarding.",
+      "stderr": "bind [127.0.0.1]:64650: Permission denied | channel_setup_fwd_listener_tcpip: cannot listen to port: 64650 | Could not request local forwarding.",
       "as_expected": true,
-      "ms": 320
+      "ms": 309
     },
     {
       "group": "readiness and errors",
@@ -207,29 +207,39 @@
       ],
       "stderr": "channel 1: open failed: connect failed: Name does not resolve",
       "as_expected": true,
-      "ms": 6320
+      "ms": 6299
+    },
+    {
+      "group": "recovery",
+      "check": "network dropped",
+      "expected": "",
+      "outcome": "run in the Linux container only",
+      "prompts": [],
+      "stderr": "",
+      "as_expected": null,
+      "ms": 0
     },
     {
       "group": "recovery",
       "check": "bastion restarts: ssh notices, a new tunnel works",
       "expected": "ssh exits; the next tunnel is up",
-      "outcome": "first ssh exited with 255 after 912 ms (\"\"); new tunnel up: ready after 305 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "first ssh exited with 255 after 1667 ms (\"\"); new tunnel up: ready after 302 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [],
       "stderr": "",
       "as_expected": true,
-      "ms": 3109
+      "ms": 3825
     },
     {
       "group": "recovery",
-      "check": "server paused (network silent): ServerAliveInterval 2 × 2",
+      "check": "bastion frozen (docker pause): ServerAliveInterval 2 × 2",
       "expected": "ssh exits within seconds",
-      "outcome": "ssh exited with 255 after 5548 ms (\"Timeout, server localhost not responding.\")",
+      "outcome": "ssh exited with 255 after 5601 ms (\"Timeout, server localhost not responding.\")",
       "prompts": [
         "Enter passphrase for key 'C:\\dev\\Octacity\\rowhound\\spikes\\ssh-tunnels\\work\\id_ed25519':"
       ],
       "stderr": "Timeout, server localhost not responding.",
       "as_expected": true,
-      "ms": 6469
+      "ms": 6910
     },
     {
       "group": "ssh missing",
@@ -239,7 +249,7 @@
       "prompts": [],
       "stderr": "",
       "as_expected": true,
-      "ms": 2
+      "ms": 4
     }
   ]
 }
