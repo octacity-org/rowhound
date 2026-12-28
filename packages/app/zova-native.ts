@@ -6,7 +6,8 @@ import type { Plugin } from "vite"
 const driverZovaNative = new URL("../driver-zova/src/native.ts", import.meta.url)
 const driverZovaNativePath = resolve(fileURLToPath(driverZovaNative))
 
-function samePath(a: string, b: string): boolean {
+/** Vite's module paths have forward slashes on Windows, and Node's have backslashes. */
+export function samePath(a: string, b: string): boolean {
   const left = resolve(a)
   const right = resolve(b)
   return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right

@@ -1,6 +1,7 @@
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "vite"
+import { samePath } from "./zova-native.ts"
 
 const driver = new URL("../driver-duckdb/src/", import.meta.url)
 const nativeModule = fileURLToPath(new URL("native.ts", driver))
@@ -29,7 +30,7 @@ export function duckdbNativePath(target: "app" | "worker"): Plugin {
       return id === addonPath ? { id, external: true } : null
     },
     transform(code, id) {
-      if (id !== nativeModule) return
+      if (!samePath(id, nativeModule)) return
       if (!code.includes(NPM_BINDINGS)) this.error(`driver-duckdb no longer has ${NPM_BINDINGS}`)
       addonPath = require.resolve(
         `@duckdb/node-bindings-${process.platform}-${process.arch}/duckdb.node`,
