@@ -10,6 +10,8 @@
 //   bun checks.ts                    # Windows: the built-in OpenSSH client; set SPIKE_SSH to try another
 //
 // In a Linux container on the compose network, set SPIKE_IN_COMPOSE=1. Results go to results-<platform>.json.
+// With SPIKE_DROP_FILE=<path> as well, the dropped-network check runs: it prints "ready for the network drop" and waits
+// until the host has taken the bastion off the network and created that file (see the README).
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -156,7 +158,7 @@ async function check(
   name: string,
   expected: string,
   run: () => Promise<{ outcome: string; tunnel?: Tunnel }>,
-  judge: (outcome: string, ok: boolean) => boolean,
+  judge: (outcome: string, ok: boolean, prompts: string[]) => boolean,
 ) {
   const started = performance.now();
   let outcome = "";
@@ -177,7 +179,7 @@ async function check(
   const prompts = tunnel?.prompts() ?? [];
   const stderr = tunnel ? errLines(tunnel.stderr()) : "";
   if (tunnel) await stop(tunnel);
-  const asExpected = judge(outcome, ok);
+  const asExpected = judge(outcome, ok, prompts);
   results.push({ group, check: name, expected, outcome, prompts, stderr, as_expected: asExpected, ms });
   console.log(`${asExpected ? "✓" : "✗"} [${group}] ${name}: ${outcome}`);
   if (prompts.length) console.log(`    askpass: ${prompts.join(" / ")}`);
@@ -202,6 +204,12 @@ const keyArgs = ["-F", WINDOWS ? "NUL" : "/dev/null", "-p", String(BASTION.port)
 const atBastion = (user: string) => `${user}@${BASTION.host}`;
 const up = (o: string, ok: boolean) => ok && o.startsWith("up:");
 const down = (_o: string, ok: boolean) => !ok;
+/** Up after exactly `count` prompts, each about `what`. */
+const upAfter = (count: number, what: string) => (o: string, ok: boolean, prompts: string[]) =>
+  up(o, ok) && prompts.length === count && prompts.every((p) => p.toLowerCase().includes(what));
+/** ssh also fails with "Host key verification failed." when it can't ask, so the prompt itself has to be there. */
+const askedHostKey = (prompts: string[]) => prompts.some((p) => p.includes("key fingerprint is"));
+const downUnasked = (o: string, ok: boolean, prompts: string[]) => down(o, ok) && prompts.length === 0;
 
 /** A config file as ~/.ssh/config would have it: aliases, the key, and a ProxyJump host. */
 function writeConfig(): string {
@@ -242,13 +250,13 @@ async function logins() {
   const g = "login";
   goodKnownHosts();
   await check(g, "key with a passphrase, passphrase through askpass", "up, one passphrase prompt", () =>
-    tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"]]), up);
+    tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"]]), upAfter(1, "passphrase"));
   await check(g, "key with a passphrase, wrong passphrase", "fails", () =>
     tunnelUp([...keyArgs, "-o", "PasswordAuthentication=no", atBastion("keyuser")], [["passphrase", "wrong"]]), down);
   await check(g, "key with a passphrase, user cancels the prompt", "fails", () =>
     tunnelUp([...keyArgs, "-o", "PasswordAuthentication=no", atBastion("keyuser")], []), down);
   await check(g, "password login through askpass", "up, one password prompt", () =>
-    tunnelUp([...keyArgs.filter((a) => a !== KEY && a !== "-i"), "-o", "PubkeyAuthentication=no", atBastion("pwuser")], [["password", "ssh-pass"]]), up);
+    tunnelUp([...keyArgs.filter((a) => a !== KEY && a !== "-i"), "-o", "PubkeyAuthentication=no", atBastion("pwuser")], [["password", "ssh-pass"]]), upAfter(1, "password"));
   await check(g, "password login, wrong password", "fails", () =>
     tunnelUp([...keyArgs.filter((a) => a !== KEY && a !== "-i"), "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1", atBastion("pwuser")], [["password", "wrong"]]), down);
 
@@ -272,7 +280,7 @@ async function logins() {
     agentSocket = sock;
     try {
       await check(g, `SSH agent (ssh-add: ${(added.stderr || added.stdout).trim()}; no -i)`, "up, no prompt", () =>
-        tunnelUp(["-F", "/dev/null", "-p", String(BASTION.port), "-o", `UserKnownHostsFile=${KNOWN_HOSTS}`, "-o", "GlobalKnownHostsFile=none", atBastion("keyuser")], []), (o, ok) => up(o, ok));
+        tunnelUp(["-F", "/dev/null", "-p", String(BASTION.port), "-o", `UserKnownHostsFile=${KNOWN_HOSTS}`, "-o", "GlobalKnownHostsFile=none", atBastion("keyuser")], []), upAfter(0, ""));
     } finally {
       agentSocket = undefined;
       if (pid) process.kill(Number(pid));
@@ -282,7 +290,7 @@ async function logins() {
   const config = writeConfig();
   await check(g, "host alias from an ssh config file", "up", () => tunnelUp(["-F", config, "spike-bastion"], [["passphrase", "key-pass"]]), up);
   await check(g, "ProxyJump (bastion, then inner, then Postgres)", "up, a passphrase prompt per hop", () =>
-    tunnelUp(["-F", config, "spike-inner"], [["passphrase", "key-pass"]]), up);
+    tunnelUp(["-F", config, "spike-inner"], [["passphrase", "key-pass"]]), upAfter(2, "passphrase"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -290,20 +298,20 @@ async function hostKeys() {
   const g = "host key";
   knownHosts([]);
   await check(g, "unknown host key, user says no", "fails, the question reaches askpass", () =>
-    tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"], ["fingerprint", "no"]]), (o, ok) => !ok);
+    tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"], ["fingerprint", "no"]]), (o, ok, prompts) => down(o, ok) && askedHostKey(prompts));
   knownHosts([]);
   await check(g, "unknown host key, user says yes", "up, the question reaches askpass", () =>
-    tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"], ["fingerprint", "yes"]]), up);
+    tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"], ["fingerprint", "yes"]]), (o, ok, prompts) => up(o, ok) && askedHostKey(prompts));
   const written = readFileSync(KNOWN_HOSTS, "utf8").trim();
   results.push({ group: g, check: "known_hosts after \"yes\"", expected: "the key is added", outcome: written ? `added: ${written.split(" ").slice(0, 2).join(" ")}` : "empty", prompts: [], stderr: "", as_expected: written.length > 0, ms: 0 });
   console.log(`· [${g}] known_hosts after "yes": ${written ? "the key was added" : "empty"}`);
   knownHosts([]);
   await check(g, "unknown host key, StrictHostKeyChecking=yes", "fails without asking", () =>
-    tunnelUp([...keyArgs, "-o", "StrictHostKeyChecking=yes", atBastion("keyuser")], [["passphrase", "key-pass"], ["fingerprint", "yes"]]), down);
+    tunnelUp([...keyArgs, "-o", "StrictHostKeyChecking=yes", atBastion("keyuser")], [["passphrase", "key-pass"], ["fingerprint", "yes"]]), downUnasked);
   const other = readFileSync(join(WORK, "other_host_key.pub"), "utf8").trim().split(" ").slice(0, 2).join(" ");
   knownHosts([`${KNOWN_NAME} ${other}`]);
-  await check(g, "changed host key", "fails, never accepted", () =>
-    tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"], ["fingerprint", "yes"], ["continue", "yes"]]), down);
+  await check(g, "changed host key", "fails without asking", () =>
+    tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"], ["fingerprint", "yes"], ["continue", "yes"]]), downUnasked);
   goodKnownHosts();
 }
 
@@ -327,13 +335,42 @@ async function readinessAndErrors() {
     tunnelUp([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"]], "no-such-db:5432"), down);
 }
 
+/**
+ * The host takes the bastion off the network, so not even its kernel answers. (A paused bastion's kernel still answers
+ * TCP.) The time is measured from when the drop file appears, just after the disconnect.
+ */
+async function networkDrop(g: string) {
+  const file = process.env.SPIKE_DROP_FILE;
+  const name = "network dropped (docker network disconnect): ServerAliveInterval 2 × 2";
+  if (!file) {
+    results.push({ group: g, check: name, expected: "ssh exits within seconds", outcome: "not run: SPIKE_DROP_FILE is not set", prompts: [], stderr: "", as_expected: null, ms: 0 });
+    return;
+  }
+  goodKnownHosts();
+  await check(g, name, "ssh exits within seconds", async () => {
+    const t = await startTunnel([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"]]);
+    await waitUp(t);
+    console.log("ready for the network drop");
+    const waiting = performance.now();
+    while (!existsSync(file)) {
+      if (performance.now() - waiting > 60_000) throw new Error(`${file} did not appear within 60 s`);
+      await Bun.sleep(50);
+    }
+    const started = performance.now();
+    const code = await Promise.race([t.exited, Bun.sleep(30_000).then(() => "still running")]);
+    return { outcome: `ssh exited with ${code} after ${Math.round(performance.now() - started)} ms ("${errLines(t.stderr())}")`, tunnel: t };
+  }, (o, ok) => ok && !o.includes("still running"));
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 async function recovery() {
   const g = "recovery";
   if (IN_COMPOSE) {
-    results.push({ group: g, check: "tunnel drops and comes back", expected: "", outcome: "run on the host only (needs docker)", prompts: [], stderr: "", as_expected: null, ms: 0 });
+    results.push({ group: g, check: "bastion restarts, bastion frozen", expected: "", outcome: "run on the host only (needs docker)", prompts: [], stderr: "", as_expected: null, ms: 0 });
+    await networkDrop(g);
     return;
   }
+  results.push({ group: g, check: "network dropped", expected: "", outcome: "run in the Linux container only", prompts: [], stderr: "", as_expected: null, ms: 0 });
   goodKnownHosts();
   await check(g, "bastion restarts: ssh notices, a new tunnel works", "ssh exits; the next tunnel is up", async () => {
     const t = await startTunnel([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"]]);
@@ -349,7 +386,7 @@ async function recovery() {
     const second = await waitUp(again).finally(() => stop(again));
     return { outcome: `first ssh exited with ${code} after ${exitedAfter} ms ("${said}"); new tunnel ${second}` };
   }, (o, ok) => ok && o.includes("new tunnel up"));
-  await check(g, "server paused (network silent): ServerAliveInterval 2 × 2", "ssh exits within seconds", async () => {
+  await check(g, "bastion frozen (docker pause): ServerAliveInterval 2 × 2", "ssh exits within seconds", async () => {
     const t = await startTunnel([...keyArgs, atBastion("keyuser")], [["passphrase", "key-pass"]]);
     await waitUp(t);
     const started = performance.now();

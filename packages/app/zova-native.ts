@@ -1,8 +1,16 @@
 import { createRequire } from "node:module"
+import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "vite"
 
 const driverZovaNative = new URL("../driver-zova/src/native.ts", import.meta.url)
+const driverZovaNativePath = resolve(fileURLToPath(driverZovaNative))
+
+function samePath(a: string, b: string): boolean {
+  const left = resolve(a)
+  const right = resolve(b)
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right
+}
 
 /** Set by scripts/package.ts, whose build goes into a compiled executable. */
 const packaging = process.env.ROWHOUND_PACKAGE === "1"
@@ -26,7 +34,7 @@ export function zovaNativePath(target: "app" | "worker"): Plugin {
       return id === addonPath ? { id, external: true } : null
     },
     transform(code, id) {
-      if (id !== fileURLToPath(driverZovaNative)) return
+      if (!samePath(id, driverZovaNativePath)) return
       const located = code.replace(/require\("(zova-db-[^"]+)"\)/g, (call, addon: string) => {
         try {
           addonPath = require.resolve(addon)

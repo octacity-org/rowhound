@@ -38,7 +38,9 @@ async function run(command: string[], env: Record<string, string> = {}) {
 
 /** Compiles the app into one executable. */
 async function compile(outfile: string) {
-  const bundle = join(work, "bundle")
+  // Keep the temporary Vite bundle inside packages/app so `bun build` resolves
+  // `@solo/solid/_native` through packages/app/node_modules under isolated installs.
+  const bundle = join(app, ".package-bundle")
   await run(["bun", "run", "--cwd", "packages/sql-syntax", "build"])
   // The lean addon has no automation server. Development and the tests need the other one back.
   await run(["bun", "scripts/fetch-solo-native.ts", "--lean"])
@@ -77,7 +79,11 @@ else await import("./index.js")
       outfile,
     ])
   } finally {
-    await run(["bun", "scripts/fetch-solo-native.ts"])
+    try {
+      await run(["bun", "scripts/fetch-solo-native.ts"])
+    } finally {
+      rmSync(bundle, { recursive: true, force: true })
+    }
   }
 }
 

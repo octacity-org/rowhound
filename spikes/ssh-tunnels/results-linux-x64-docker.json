@@ -1,19 +1,19 @@
 {
   "platform": "linux-x64-docker",
-  "bun": "1.4.5",
-  "ssh": "OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.7 9 Jun 2026",
+  "bun": "1.5.0",
+  "ssh": "OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.10 1 Dec 2026",
   "results": [
     {
       "group": "login",
       "check": "key with a passphrase, passphrase through askpass",
       "expected": "up, one passphrase prompt",
-      "outcome": "up: ready after 251 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 201 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
         "Enter passphrase for key '/w/work/id_ed25519':"
       ],
       "stderr": "",
       "as_expected": true,
-      "ms": 313
+      "ms": 262
     },
     {
       "group": "login",
@@ -27,7 +27,7 @@
       ],
       "stderr": "keyuser@bastion: Permission denied (publickey,password).",
       "as_expected": true,
-      "ms": 503
+      "ms": 453
     },
     {
       "group": "login",
@@ -45,7 +45,7 @@
       "group": "login",
       "check": "password login through askpass",
       "expected": "up, one password prompt",
-      "outcome": "up: ready after 100 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 101 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
         "pwuser@bastion's password:"
       ],
@@ -69,29 +69,29 @@
       "group": "login",
       "check": "SSH agent (ssh-add: Identity added: /w/work/id_ed25519 (spike-key); no -i)",
       "expected": "up, no prompt",
-      "outcome": "up: ready after 100 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 101 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [],
       "stderr": "",
       "as_expected": true,
-      "ms": 152
+      "ms": 148
     },
     {
       "group": "login",
       "check": "host alias from an ssh config file",
       "expected": "up",
-      "outcome": "up: ready after 251 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 201 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
         "Enter passphrase for key '/w/work/id_ed25519':"
       ],
       "stderr": "",
       "as_expected": true,
-      "ms": 299
+      "ms": 249
     },
     {
       "group": "login",
       "check": "ProxyJump (bastion, then inner, then Postgres)",
       "expected": "up, a passphrase prompt per hop",
-      "outcome": "up: ready after 401 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 402 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
         "Enter passphrase for key '/w/work/id_ed25519':",
         "Enter passphrase for key '/w/work/id_ed25519':"
@@ -106,7 +106,7 @@
       "expected": "fails, the question reaches askpass",
       "outcome": "ssh exited (255) before the tunnel was up: Host key verification failed.",
       "prompts": [
-        "The authenticity of host 'bastion (172.22.0.2)' can't be established.\nED25519 key fingerprint is SHA256:fvTe8CYw7zELetB8pRiY9GpuGxlQHVfXVv4oWpMypO0.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?"
+        "The authenticity of host 'bastion (172.22.0.2)' can't be established.\nED25519 key fingerprint is SHA256:LJui44jbSD23bvf73LhJJZJnELlzXKz+x1NEFvkRS4Q.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?"
       ],
       "stderr": "Host key verification failed.",
       "as_expected": true,
@@ -116,14 +116,14 @@
       "group": "host key",
       "check": "unknown host key, user says yes",
       "expected": "up, the question reaches askpass",
-      "outcome": "up: ready after 251 ms, query through the tunnel ok (server 172.21.0.3/32)",
+      "outcome": "up: ready after 251 ms, query through the tunnel ok (server 172.21.0.4/32)",
       "prompts": [
-        "The authenticity of host 'bastion (172.22.0.2)' can't be established.\nED25519 key fingerprint is SHA256:fvTe8CYw7zELetB8pRiY9GpuGxlQHVfXVv4oWpMypO0.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?",
+        "The authenticity of host 'bastion (172.22.0.2)' can't be established.\nED25519 key fingerprint is SHA256:LJui44jbSD23bvf73LhJJZJnELlzXKz+x1NEFvkRS4Q.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])?",
         "Enter passphrase for key '/w/work/id_ed25519':"
       ],
       "stderr": "",
       "as_expected": true,
-      "ms": 299
+      "ms": 260
     },
     {
       "group": "host key",
@@ -148,7 +148,7 @@
     {
       "group": "host key",
       "check": "changed host key",
-      "expected": "fails, never accepted",
+      "expected": "fails without asking",
       "outcome": "ssh exited (255) before the tunnel was up:   ssh-keygen -f '/w/work/known_hosts' -R 'bastion' | Host key for bastion has changed and you have requested strict checking. | Host key verification failed.",
       "prompts": [],
       "stderr": "  ssh-keygen -f '/w/work/known_hosts' -R 'bastion' | Host key for bastion has changed and you have requested strict checking. | Host key verification failed.",
@@ -189,13 +189,13 @@
       "group": "readiness and errors",
       "check": "local port already in use (ExitOnForwardFailure=yes)",
       "expected": "fails at forwarding",
-      "outcome": "ssh exited (255) before the tunnel was up: bind [127.0.0.1]:41717: Address already in use | channel_setup_fwd_listener_tcpip: cannot listen to port: 41717 | Could not request local forwarding.",
+      "outcome": "ssh exited (255) before the tunnel was up: bind [127.0.0.1]:39007: Address already in use | channel_setup_fwd_listener_tcpip: cannot listen to port: 39007 | Could not request local forwarding.",
       "prompts": [
         "Enter passphrase for key '/w/work/id_ed25519':"
       ],
-      "stderr": "bind [127.0.0.1]:41717: Address already in use | channel_setup_fwd_listener_tcpip: cannot listen to port: 41717 | Could not request local forwarding.",
+      "stderr": "bind [127.0.0.1]:39007: Address already in use | channel_setup_fwd_listener_tcpip: cannot listen to port: 39007 | Could not request local forwarding.",
       "as_expected": true,
-      "ms": 203
+      "ms": 202
     },
     {
       "group": "readiness and errors",
@@ -207,17 +207,29 @@
       ],
       "stderr": "channel 1: open failed: connect failed: Name does not resolve",
       "as_expected": true,
-      "ms": 6193
+      "ms": 6150
     },
     {
       "group": "recovery",
-      "check": "tunnel drops and comes back",
+      "check": "bastion restarts, bastion frozen",
       "expected": "",
       "outcome": "run on the host only (needs docker)",
       "prompts": [],
       "stderr": "",
       "as_expected": null,
       "ms": 0
+    },
+    {
+      "group": "recovery",
+      "check": "network dropped (docker network disconnect): ServerAliveInterval 2 × 2",
+      "expected": "ssh exits within seconds",
+      "outcome": "ssh exited with 255 after 3732 ms (\"Timeout, server bastion not responding.\")",
+      "prompts": [
+        "Enter passphrase for key '/w/work/id_ed25519':"
+      ],
+      "stderr": "Timeout, server bastion not responding.",
+      "as_expected": true,
+      "ms": 5410
     },
     {
       "group": "ssh missing",
