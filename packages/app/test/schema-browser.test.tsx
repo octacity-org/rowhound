@@ -161,6 +161,15 @@ describe("Schema browser (#21)", () => {
       .find((item) => item.id === "schema.backUp")!
       .run()
     expect(onBackUp).toHaveBeenLastCalledWith({ schema: "main" })
+
+    const onGenerate = vi.fn()
+    const table = { kind: "object", schema: "main", name: "users", objectKind: "table" } as const
+    const generateItem = (target: Parameters<typeof getSchemaContextMenuItems>[0], callbacks = {}) =>
+      getSchemaContextMenuItems(target, callbacks).find((item) => item.id === "schema.generate")
+    generateItem(table, { onGenerate })!.run()
+    expect(onGenerate).toHaveBeenCalledWith({ schema: "main", table: "users" })
+    expect(generateItem({ ...table, objectKind: "view" }, { onGenerate })).toBeUndefined()
+    expect(generateItem(table)).toBeUndefined()
   })
 
   test("renders SchemaBrowser tree nodes and refresh button in Solo", async () => {

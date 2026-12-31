@@ -1001,3 +1001,52 @@ describe("importing from SQL", () => {
     expect((await run("SELECT count(*) FROM t"))[0]!.outcome().kind).toBe("rows")
   })
 })
+
+describe("generating data", () => {
+  test("lists the tables and adds rows", async () => {
+    await workspace.connect(saved())
+    await workspace.openGenerate({ schema: "main", table: "t" })
+    expect(workspace.generate()).toEqual({
+      connectionName: "Test",
+      schemas: ["main"],
+      schema: "main",
+      tables: ["t"],
+      table: "t",
+      status: { kind: "ready" },
+    })
+    await workspace.startGenerate([{ name: "t", rows: 50 }])
+    expect(workspace.generate()!.status).toEqual({
+      kind: "done",
+      result: { tables: [{ name: "t", rows: 50 }], warnings: [] },
+    })
+    workspace.closeGenerate()
+    expect(workspace.generate()).toBeNull()
+    await workspace.openGenerate()
+    expect(workspace.generate()!.tables).toEqual(["t"])
+  })
+
+  test("needs a connection that can write, and shows an error", async () => {
+    await workspace.openGenerate()
+    expect(workspace.notice()).toBe("Connect to a database first")
+    await workspace.connect(saved({ id: "c2", name: "Locked", readOnly: true }))
+    await workspace.openGenerate()
+    expect(workspace.notice()).toBe("Locked is read-only")
+    expect(workspace.generate()).toBeNull()
+    await workspace.connect(saved())
+    await workspace.openGenerate()
+    await workspace.startGenerate([{ name: "gone", rows: 1 }])
+    expect(workspace.generate()!.status).toMatchObject({ kind: "failed", message: expect.stringContaining("gone") })
+  })
+
+  test("quitting asks before it stops", async () => {
+    await workspace.connect(saved())
+    await workspace.openGenerate()
+    const running = workspace.startGenerate([{ name: "t", rows: 1_000_000 }])
+    answer = "Cancel"
+    expect(await workspace.confirmQuit()).toBe(false)
+    answer = "Stop"
+    expect(await workspace.confirmQuit()).toBe(true)
+    await running
+    expect(workspace.generate()!.status).toEqual({ kind: "failed", message: "Stopped. No rows were added." })
+  })
+})

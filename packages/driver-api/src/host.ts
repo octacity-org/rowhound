@@ -1,5 +1,6 @@
 import type { BackupOptions, BackupProgress, BackupResult } from "./backup.ts"
 import type { ImportOptions, ImportProgress, ImportResult } from "./import.ts"
+import type { GenerateOptions, GenerateProgress, GenerateResult } from "./generate.ts"
 import type { ExportOptions, ExportResult } from "./export.ts"
 import type {
   WorkerLike,
@@ -59,6 +60,7 @@ interface PendingRequest {
   onProgress?: (rowsWritten: number) => void
   onBackupProgress?: (progress: BackupProgress) => void
   onImportProgress?: (progress: ImportProgress) => void
+  onGenerateProgress?: (progress: GenerateProgress) => void
 }
 
 export class DriverSession {
@@ -134,6 +136,8 @@ export class DriverSession {
           entry.onProgress?.(response.rowsWritten)
         } else if (response.event === "import-progress") {
           entry.onImportProgress?.(response.progress)
+        } else if (response.event === "generate-progress") {
+          entry.onGenerateProgress?.(response.progress)
         } else {
           entry.onBackupProgress?.(response.progress)
         }
@@ -271,7 +275,18 @@ export class DriverSession {
     return result.import
   }
 
-  /** Makes a running backup or import reject once it has cleaned up. */
+  async generate(
+    options: GenerateOptions,
+    onProgress?: (progress: GenerateProgress) => void,
+  ): Promise<GenerateResult> {
+    const result = (await this.send(
+      { type: "generate", options },
+      { onGenerateProgress: onProgress },
+    )) as Extract<WorkerResult, { type: "generate" }>
+    return result.generated
+  }
+
+  /** Makes a running backup, import or data generation reject once it has cleaned up. */
   async cancelTask(): Promise<void> {
     await this.send({ type: "cancel-task" })
   }
@@ -341,7 +356,7 @@ export class DriverSession {
 
   private send(
     payload: WorkerRequestPayload,
-    listeners: Pick<PendingRequest, "onProgress" | "onBackupProgress" | "onImportProgress"> = {},
+    listeners: Pick<PendingRequest, "onProgress" | "onBackupProgress" | "onImportProgress" | "onGenerateProgress"> = {},
   ): Promise<WorkerResult> {
     if (this.closed || this.lost || !this.worker) {
       return Promise.reject(createDriverError("connection-lost", "Session is not connected"))
@@ -357,7 +372,7 @@ export class DriverSession {
 
 export class DriverConnection {
   private readonly sessions = new Set<DriverSession>()
-  /** The running backups and imports, each with how to cancel it. */
+  /** The running backups, imports and data generations, each with how to cancel it. */
   private readonly tasks = new Map<Promise<unknown>, () => void>()
   private pendingSessionOpens = 0
   private metadataSession: DriverSession | null = null
@@ -530,12 +545,27 @@ export class DriverConnection {
     options: ImportOptions,
     control: { onProgress?: (progress: ImportProgress) => void; signal?: AbortSignal } = {},
   ): Promise<ImportResult> {
-    if (this.options.readOnly) {
-      throw createDriverError("other", "This connection is read-only.")
-    }
+    this.refuseReadOnly()
     return this.runTask(false, "Import stopped. Nothing was imported.", control.signal, (session) =>
       session.import(options, control.onProgress),
     )
+  }
+
+  /** Adds made-up rows to tables on a session of its own. */
+  async generate(
+    options: GenerateOptions,
+    control: { onProgress?: (progress: GenerateProgress) => void; signal?: AbortSignal } = {},
+  ): Promise<GenerateResult> {
+    this.refuseReadOnly()
+    return this.runTask(false, "Stopped. No rows were added.", control.signal, (session) =>
+      session.generate(options, control.onProgress),
+    )
+  }
+
+  private refuseReadOnly(): void {
+    if (this.options.readOnly) {
+      throw createDriverError("other", "This connection is read-only.")
+    }
   }
 
   private async runTask<T>(

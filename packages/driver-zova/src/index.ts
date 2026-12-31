@@ -4,6 +4,7 @@ import {
   encodeValue,
   importSql,
   sessionRunner,
+  sqliteChecks,
   toDriverError,
   writeSqliteBackup,
   type CellValue,
@@ -446,6 +447,12 @@ function createZovaIntrospector(db: ZovaNativeDatabase, showInternalTables: bool
             ...(referencedColumns.length > 0 ? { referencedColumns } : {}),
           })
         }
+
+        const [table] = queryAllRecords(
+          db,
+          `SELECT sql FROM ${qSchema}.sqlite_schema WHERE type = 'table' AND name = '${name.replaceAll("'", "''")}'`,
+        ) as Array<{ sql: string }>
+        constraints.push(...sqliteChecks(name, table?.sql ?? "", colRows.map((col) => col.name)))
 
         return { columns, indexes, constraints }
       } catch (error) {

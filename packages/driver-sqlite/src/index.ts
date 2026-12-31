@@ -5,6 +5,7 @@ import {
   encodeValue,
   importSql,
   sessionRunner,
+  sqliteChecks,
   writeSqliteBackup,
   type Column,
   type DbObject,
@@ -331,6 +332,10 @@ function createSqliteIntrospector(db: Database): Introspector {
             ...(referencedColumns.length > 0 ? { referencedColumns } : {}),
           })
         }
+
+        const table = db.query(`SELECT sql FROM ${qSchema}.sqlite_schema WHERE type = 'table' AND name = ?`).get(name)
+        const { sql } = (table ?? { sql: "" }) as { sql: string }
+        constraints.push(...sqliteChecks(name, sql, colRows.map((col) => col.name)))
 
         return { columns, indexes, constraints }
       } catch (error) {

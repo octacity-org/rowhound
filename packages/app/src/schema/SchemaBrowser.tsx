@@ -25,6 +25,7 @@ export interface SchemaBrowserProps {
   onSelectTop100?: (sql: string) => void
   onCopyName?: (name: string) => void
   onBackUp?: (scope: { schema: string; table?: string }) => void
+  onGenerate?: (scope: { schema: string; table?: string }) => void
 }
 
 const KIND_ICONS: Partial<Record<DbObjectKind, IconName>> = {
@@ -152,6 +153,7 @@ export function SchemaBrowser(props: SchemaBrowserProps) {
       onSelectTop100: props.onSelectTop100,
       onCopyName: copyName,
       onBackUp: props.onBackUp,
+      onGenerate: props.onGenerate,
     })
     try {
       const menu = createContextMenu(

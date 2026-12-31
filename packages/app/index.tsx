@@ -33,6 +33,7 @@ import { AppShell } from "./src/shell/AppShell"
 import { connectionHex, getShellTheme, mixColours } from "./src/shell/theme"
 import { Welcome } from "./src/shell/Welcome"
 import { BackupDialog } from "./src/workspace/BackupDialog"
+import { GenerateDialog } from "./src/workspace/GenerateDialog"
 import { SqlImportDialog } from "./src/workspace/SqlImportDialog"
 import { HistoryDialog } from "./src/workspace/HistoryDialog"
 import { canExplain, createWorkspace } from "./src/workspace/workspace"
@@ -139,6 +140,7 @@ function RowhoundApp() {
         onImportConnections: () => connectionActions?.importConnections(),
         onBackUp: () => workspace.openBackup(),
         onImportSql: () => void workspace.openImport(),
+        onGenerateData: () => void workspace.openGenerate(),
         onOpenSettings: () => setSettingsOpen(true),
         onOpenHistory: () => setHistoryOpen(true),
         onNewQueryTab: () => void workspace.newTab(),
@@ -155,6 +157,7 @@ function RowhoundApp() {
         canSaveQuery: () => workspace.activeTab() !== null,
         canBackUp: () => workspace.activeTab() !== null,
         canImportSql: () => workspace.activeTab()?.connection.saved.readOnly === false,
+        canGenerateData: () => workspace.activeTab()?.connection.saved.readOnly === false,
         canRunQuery: () => workspace.activeTab()?.view().running === false,
         canExplainQuery: () => {
           const tab = workspace.activeTab()
@@ -235,6 +238,14 @@ function RowhoundApp() {
             onStart={(onError) => void workspace.startImport(onError)}
             onCancel={workspace.cancelImport}
             onClose={workspace.closeImport}
+            theme={theme}
+          />
+          <GenerateDialog
+            generate={workspace.generate()}
+            onSchema={(schema) => void workspace.selectGenerateSchema(schema)}
+            onStart={(tables) => void workspace.startGenerate(tables)}
+            onCancel={workspace.cancelGenerate}
+            onClose={workspace.closeGenerate}
             theme={theme}
           />
           <SshPromptDialog prompts={sshPrompts} theme={theme} />

@@ -55,6 +55,8 @@ export interface SchemaContextMenuCallbacks {
   onSelectTop100?: (sql: string) => void
   onCopyName?: (name: string) => void
   onBackUp?: (scope: { schema: string; table?: string }) => void
+  /** Left out for a connection that cannot write. */
+  onGenerate?: (scope: { schema: string; table?: string }) => void
 }
 
 export interface SchemaContextMenuItem {
@@ -128,6 +130,13 @@ export function getSchemaContextMenuItems(
         run: () => callbacks.onBackUp?.({ schema: target.schema, table: target.name }),
       },
     )
+    if (callbacks.onGenerate && target.objectKind === "table") {
+      items.push({
+        id: "schema.generate",
+        label: "Generate data…",
+        run: () => callbacks.onGenerate?.({ schema: target.schema, table: target.name }),
+      })
+    }
     return items
   }
 
@@ -143,6 +152,15 @@ export function getSchemaContextMenuItems(
         label: "Back up to SQL…",
         run: () => callbacks.onBackUp?.({ schema: target.schema }),
       },
+      ...(callbacks.onGenerate
+        ? [
+            {
+              id: "schema.generate",
+              label: "Generate data…",
+              run: () => callbacks.onGenerate?.({ schema: target.schema }),
+            },
+          ]
+        : []),
     ]
   }
 

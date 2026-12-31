@@ -532,7 +532,12 @@ function createPgIntrospector(reserved: postgres.ReservedSql<{ bigint: bigint }>
             EXISTS (
               SELECT 1 FROM pg_catalog.pg_index i
               WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY(i.indkey)
-            ) AS primary_key
+            ) AS primary_key,
+            a.attgenerated <> '' OR a.attidentity <> '' AS generated,
+            ARRAY(
+              SELECT e.enumlabel::text FROM pg_catalog.pg_enum e
+              WHERE e.enumtypid = a.atttypid ORDER BY e.enumsortorder
+            ) AS enum_values
           FROM pg_catalog.pg_attribute a
           JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -550,6 +555,8 @@ function createPgIntrospector(reserved: postgres.ReservedSql<{ bigint: bigint }>
           nullable: Boolean(r.nullable),
           defaultValue: r.default_value === null ? null : String(r.default_value),
           primaryKey: Boolean(r.primary_key),
+          ...(r.generated ? { generated: true } : {}),
+          ...(r.enum_values.length > 0 ? { enumValues: r.enum_values.map(String) } : {}),
         }))
 
         const idxRows = await reserved`
@@ -588,6 +595,8 @@ function createPgIntrospector(reserved: postgres.ReservedSql<{ bigint: bigint }>
               ORDER BY k.ord
             ) AS columns,
             fc.relname AS referenced_table,
+            NULLIF(fn.nspname, n.nspname) AS referenced_schema,
+            CASE WHEN con.contype = 'c' THEN pg_catalog.pg_get_constraintdef(con.oid) END AS definition,
             ARRAY(
               SELECT a.attname
               FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
@@ -598,6 +607,7 @@ function createPgIntrospector(reserved: postgres.ReservedSql<{ bigint: bigint }>
           JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
           LEFT JOIN pg_catalog.pg_class fc ON fc.oid = con.confrelid
+          LEFT JOIN pg_catalog.pg_namespace fn ON fn.oid = fc.relnamespace
           WHERE n.nspname = ${schema}
             AND c.relname = ${name}
             AND con.contype IN ('p', 'u', 'f', 'c')
@@ -618,6 +628,8 @@ function createPgIntrospector(reserved: postgres.ReservedSql<{ bigint: bigint }>
             name: String(r.name),
             kind,
             columns: Array.isArray(r.columns) ? r.columns.map(String) : [],
+            ...(r.definition ? { definition: String(r.definition) } : {}),
+            ...(r.referenced_schema ? { referencedSchema: String(r.referenced_schema) } : {}),
             ...(r.referenced_table ? { referencedTable: String(r.referenced_table) } : {}),
             ...(Array.isArray(r.referenced_columns) && r.referenced_columns.length > 0
               ? { referencedColumns: r.referenced_columns.map(String) }

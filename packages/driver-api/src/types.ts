@@ -73,6 +73,10 @@ export interface ObjectColumn {
   nullable: boolean
   defaultValue?: string | null
   primaryKey?: boolean
+  /** The database makes the values, as for an identity column or a computed one. */
+  generated?: boolean
+  /** What an enum type allows. */
+  enumValues?: string[]
 }
 
 export interface ObjectIndex {
@@ -85,8 +89,12 @@ export interface ObjectConstraint {
   name: string
   kind: "primary-key" | "unique" | "foreign-key" | "check"
   columns: string[]
+  /** Set when it is not the table's own schema. */
+  referencedSchema?: string
   referencedTable?: string
   referencedColumns?: string[]
+  /** The SQL of a check. */
+  definition?: string
 }
 
 export interface ObjectDetail {

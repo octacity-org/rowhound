@@ -10,6 +10,7 @@ export interface ShellCommandHandlers {
   onImportConnections?: () => void
   onBackUp?: () => void
   onImportSql?: () => void
+  onGenerateData?: () => void
   onOpenSettings?: () => void
   onRunStatement?: () => void
   onRunAllStatements?: () => void
@@ -26,6 +27,7 @@ export interface ShellCommandAvailability {
   canSaveQuery?: () => boolean
   canBackUp?: () => boolean
   canImportSql?: () => boolean
+  canGenerateData?: () => boolean
   canRunQuery?: () => boolean
   canExplainQuery?: () => boolean
   canCancelQuery?: () => boolean
@@ -137,6 +139,13 @@ export function createAppCommands(
       menu: "File",
       enabled: availability.canImportSql ?? false,
       run: () => (handlers.onImportSql ?? noop)(),
+    },
+    {
+      id: "file.generateData",
+      label: "Generate Data…",
+      menu: "File",
+      enabled: availability.canGenerateData ?? false,
+      run: () => (handlers.onGenerateData ?? noop)(),
     },
     {
       id: "file.settings",

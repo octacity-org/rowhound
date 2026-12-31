@@ -88,6 +88,16 @@ export {
 } from "./import.ts"
 
 export {
+  generateData,
+  MAX_GENERATED_ROWS,
+  type GenerateControl,
+  type GenerateOptions,
+  type GenerateProgress,
+  type GenerateResult,
+} from "./generate.ts"
+export { sqliteChecks } from "./sqlite-checks.ts"
+
+export {
   allocateFreePort,
   buildSshArgs,
   classifySshStderr,

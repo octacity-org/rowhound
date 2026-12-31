@@ -57,19 +57,21 @@ export function createIntrospector(
         data_type: string
         is_nullable: boolean
         column_default: string | null
+        is_generated: boolean
       }>(
-        `SELECT column_name, data_type, is_nullable, column_default FROM duckdb_columns()
+        `SELECT column_name, data_type, is_nullable, column_default, is_generated FROM duckdb_columns()
            WHERE ${inTable} ORDER BY column_index`,
         [schema, name],
       )
       const constraints = await query<{
         constraint_type: string
         constraint_name: string
+        constraint_text: string
         constraint_column_names: string[]
         referenced_table: string | null
         referenced_column_names: string[] | null
       }>(
-        `SELECT constraint_type, constraint_name, constraint_column_names, referenced_table,
+        `SELECT constraint_type, constraint_name, constraint_text, constraint_column_names, referenced_table,
              referenced_column_names
            FROM duckdb_constraints() WHERE ${inTable} ORDER BY constraint_index`,
         [schema, name],
@@ -87,6 +89,7 @@ export function createIntrospector(
           nullable: row.is_nullable,
           defaultValue: row.column_default,
           primaryKey: primaryKey?.constraint_column_names.includes(row.column_name) ?? false,
+          ...(row.is_generated ? { generated: true } : {}),
         })),
         indexes: indexes.map((row) => ({
           name: row.index_name,
@@ -100,7 +103,8 @@ export function createIntrospector(
             {
               name: row.constraint_name,
               kind,
-              columns: row.constraint_column_names,
+              columns: [...new Set(row.constraint_column_names)],
+              ...(kind === "check" ? { definition: row.constraint_text } : {}),
               ...(kind === "foreign-key" && row.referenced_table
                 ? {
                     referencedTable: row.referenced_table,

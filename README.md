@@ -137,6 +137,18 @@ Read-only connections cannot import.
 - **Zova:** a backup of a whole Zova database cannot go into one that exists.
   Import it into an empty SQLite file, as described above, and open that as Zova.
 
+## Generate data
+
+**File → Generate Data…** adds made-up rows to the tables of a schema, up to
+1,000,000 per table. You choose how many each table gets. To fill one table,
+right-click it in the sidebar.
+
+Rowhound picks values by each column's type and name, so `email` gets an email
+address. It fills linked tables in the right order, keeps keys unique, and
+follows enum types and simple checks such as `price > 0` or
+`status IN ('new', 'done')`. If the database refuses a row for another rule, or
+you stop it, no rows are added. Read-only connections cannot generate data.
+
 ## DuckDB
 
 Rowhound does not include DuckDB's library, which is over 60 MB. To open DuckDB

@@ -1,5 +1,6 @@
 import type { BackupOptions, BackupProgress, BackupResult } from "./backup.ts"
 import type { ImportOptions, ImportProgress, ImportResult } from "./import.ts"
+import type { GenerateOptions, GenerateProgress, GenerateResult } from "./generate.ts"
 import type { ExportFormat, FetchedRows } from "./export.ts"
 import type {
   Column,
@@ -73,7 +74,11 @@ export type WorkerRequestPayload =
       options: ImportOptions
     }
   | {
-      /** Stops the running backup or import. */
+      type: "generate"
+      options: GenerateOptions
+    }
+  | {
+      /** Stops the running backup, import or data generation. */
       type: "cancel-task"
     }
   | {
@@ -135,6 +140,10 @@ export type WorkerResult =
       import: ImportResult
     }
   | {
+      type: "generate"
+      generated: GenerateResult
+    }
+  | {
       type: "cancel-task"
     }
   | {
@@ -147,6 +156,7 @@ export type WorkerResponse =
   | { id: number; event: "export-progress"; rowsWritten: number }
   | { id: number; event: "backup-progress"; progress: BackupProgress }
   | { id: number; event: "import-progress"; progress: ImportProgress }
+  | { id: number; event: "generate-progress"; progress: GenerateProgress }
 
 export interface WorkerMessageTarget {
   postMessage(message: unknown): void

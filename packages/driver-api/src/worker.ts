@@ -1,4 +1,5 @@
 import { exportQueryHandle } from "./export.ts"
+import { generateData } from "./generate.ts"
 import type { WorkerMessageTarget, WorkerRequest, WorkerResponse } from "./protocol.ts"
 import { createDriverError, toDriverError, type Driver, type QueryHandle, type Session } from "./types.ts"
 
@@ -12,7 +13,7 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
     target.postMessage(response)
   }
 
-  /** Runs a backup or an import, which `cancel-task` and `close` stop. */
+  /** Runs a backup, an import or data generation, which `cancel-task` and `close` stop. */
   const runTask = async <T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     if (!session) {
       throw createDriverError("connection-lost", "Session is not connected")
@@ -252,6 +253,19 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
             }),
           )
           send({ id: request.id, ok: true, result: { type: "import", import: imported } })
+          return
+        }
+
+        case "generate": {
+          const generated = await runTask((signal) =>
+            generateData(session!, driver.dialect, request.options, {
+              onProgress(progress) {
+                send({ id: request.id, event: "generate-progress", progress })
+              },
+              signal,
+            }),
+          )
+          send({ id: request.id, ok: true, result: { type: "generate", generated } })
           return
         }
 

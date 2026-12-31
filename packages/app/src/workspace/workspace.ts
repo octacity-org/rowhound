@@ -15,6 +15,9 @@ import {
   type BackupContents,
   type BackupOptions,
   type BackupProgress,
+  type GenerateOptions,
+  type GenerateProgress,
+  type GenerateResult,
   type ImportOptions,
   type ImportProgress,
   type Driver,
@@ -93,6 +96,24 @@ export interface ImportView {
   readonly status: ImportStatus
 }
 
+export type GenerateStatus =
+  | { kind: "loading" }
+  | { kind: "ready" }
+  | { kind: "running"; progress: GenerateProgress | null }
+  | { kind: "done"; result: GenerateResult }
+  | { kind: "failed"; message: string }
+
+/** The state of the dialog that generates data. */
+export interface GenerateView {
+  readonly connectionName: string
+  readonly schemas: readonly string[]
+  readonly schema: string
+  readonly tables: readonly string[]
+  /** The table it was opened for. */
+  readonly table?: string
+  readonly status: GenerateStatus
+}
+
 /** The backup dialog's state. */
 export interface BackupView {
   readonly connectionName: string
@@ -163,6 +184,15 @@ export interface Workspace {
   cancelImport(): void
   /** Does nothing while the import runs. */
   closeImport(): void
+  /** The open dialog for generating data, or `null`. */
+  generate: Accessor<GenerateView | null>
+  /** Opens the dialog for the active connection's tables, or for a part of them. */
+  openGenerate(scope?: { schema: string; table?: string }): Promise<void>
+  selectGenerateSchema(schema: string): Promise<void>
+  startGenerate(tables: GenerateOptions["tables"]): Promise<void>
+  cancelGenerate(): void
+  /** Does nothing while rows are being added. */
+  closeGenerate(): void
   /**
    * Saves the active tab's SQL to its associated `.sql` file, or asks where to
    * save it first. With `saveAs`, always asks for a destination path.
@@ -286,6 +316,10 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   let choosingImportFile = false
   let importRun: Promise<void> = Promise.resolve()
   const [importView, setImportView] = createSignal<ImportView | null>(null)
+
+  let generate: { connection: OpenConnection; view: GenerateView; controller: AbortController } | null = null
+  let generateRun: Promise<void> = Promise.resolve()
+  const [generateView, setGenerateView] = createSignal<GenerateView | null>(null)
 
   function publishTabs() {
     setTabsView([...tabs])
@@ -773,6 +807,85 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     void connection.schema.refresh()
   }
 
+  function updateGenerate(changes: Partial<GenerateView>) {
+    if (!generate) return
+    generate.view = { ...generate.view, ...changes }
+    setGenerateView(generate.view)
+  }
+
+  async function openGenerate(scope?: { schema: string; table?: string }): Promise<void> {
+    if (generate) return
+    if (!active) {
+      setNotice("Connect to a database first")
+      return
+    }
+    const { connection } = active
+    if (connection.saved.readOnly) {
+      setNotice(`${connection.saved.name} is read-only`)
+      return
+    }
+    const opened = {
+      connection,
+      view: {
+        connectionName: connection.saved.name,
+        schemas: scope ? [scope.schema] : [],
+        schema: scope?.schema ?? "",
+        tables: [],
+        table: scope?.table,
+        status: { kind: "loading" as const },
+      },
+      controller: new AbortController(),
+    }
+    generate = opened
+    setGenerateView(opened.view)
+    try {
+      const { introspect } = await connection.driverConnection.metadata()
+      const schemas = await introspect.schemas()
+      if (generate !== opened) return
+      updateGenerate({ schemas })
+      const usual = schemas.find((name) => name === "public" || name === "main")
+      await selectGenerateSchema(scope?.schema ?? usual ?? schemas[0] ?? "")
+    } catch (error) {
+      if (generate === opened) updateGenerate({ status: { kind: "failed", message: toDriverError(error).message } })
+    }
+  }
+
+  async function selectGenerateSchema(schema: string): Promise<void> {
+    const opened = generate
+    if (!opened) return
+    updateGenerate({ schema, tables: [], status: { kind: "loading" } })
+    const isCurrent = () => generate === opened && opened.view.schema === schema
+    try {
+      const { introspect } = await opened.connection.driverConnection.metadata()
+      const objects = await introspect.objects(schema)
+      if (!isCurrent()) return
+      const tables = objects.filter(({ kind }) => kind === "table").map(({ name }) => name)
+      updateGenerate({ tables, status: { kind: "ready" } })
+    } catch (error) {
+      if (isCurrent()) updateGenerate({ status: { kind: "failed", message: toDriverError(error).message } })
+    }
+  }
+
+  async function startGenerate(tables: GenerateOptions["tables"]): Promise<void> {
+    if (!generate) return
+    const { connection, view } = generate
+    const controller = new AbortController()
+    generate.controller = controller
+    updateGenerate({ status: { kind: "running", progress: null } })
+    try {
+      const result = await connection.driverConnection.generate(
+        { schema: view.schema, tables },
+        {
+          onProgress: (progress) => updateGenerate({ status: { kind: "running", progress } }),
+          signal: controller.signal,
+        },
+      )
+      updateGenerate({ status: { kind: "done", result } })
+    } catch (error) {
+      updateGenerate({ status: { kind: "failed", message: toDriverError(error).message } })
+    }
+  }
+
   async function saveTab(tab: TabRecord, saveAs: boolean): Promise<boolean> {
     if (tab.saving) return false
     tab.saving = true
@@ -896,6 +1009,18 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (buttons[clicked] !== "Stop import") return false
       sqlImport.controller.abort()
     }
+    if (generate?.view.status.kind === "running") {
+      const buttons = ["Stop", "Cancel"]
+      const clicked = await options
+        .ask({
+          message: "Data is being generated",
+          detail: "Quitting stops it, and no rows are added.",
+          buttons,
+        })
+        .catch(() => 1)
+      if (buttons[clicked] !== "Stop") return false
+      generate.controller.abort()
+    }
     for (const [resolution, tab] of resolutions) {
       try {
         await tab.connection.sessions[resolution](tab.id)
@@ -910,7 +1035,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       }
     }
     // The app would not end before a database that runs inside it has finished its statement.
-    const stopped = Promise.all([backupRun, importRun, ...tabs.map(cancelStatement)])
+    const stopped = Promise.all([backupRun, importRun, generateRun, ...tabs.map(cancelStatement)])
     await Promise.race([stopped, Bun.sleep(QUIT_CANCEL_WAIT_MS)])
     return true
   }
@@ -1041,6 +1166,19 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (sqlImport?.view.status.kind === "running") return
       sqlImport = null
       setImportView(null)
+    },
+    generate: generateView,
+    openGenerate,
+    selectGenerateSchema,
+    startGenerate(tables) {
+      if (generate?.view.status.kind === "running") return Promise.resolve()
+      return (generateRun = startGenerate(tables))
+    },
+    cancelGenerate: () => generate?.controller.abort(),
+    closeGenerate() {
+      if (generate?.view.status.kind === "running") return
+      generate = null
+      setGenerateView(null)
     },
     async saveQuery(saveOptions) {
       if (!active) {
