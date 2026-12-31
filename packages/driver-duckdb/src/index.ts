@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs"
-import { createDriverError, type Dialect, type Driver } from "@rowhound/driver-api"
+import { createDriverError, importSql, sessionRunner, type Dialect, type Driver } from "@rowhound/driver-api"
 import { loadDuckDb } from "./native.ts"
 
 /** DuckDB's words that common SQL does not have, from its `duckdb_keywords()`. */
@@ -111,6 +111,11 @@ export const duckdbDriver: Driver = {
       )
     }
     const { openSession } = await loadSessions()
-    return openSession(file, options.readOnly)
+    const session = await openSession(file, options.readOnly)
+    return {
+      ...session,
+      import: (importOptions, control) =>
+        importSql(sessionRunner(session), duckdbDialect, importOptions, control),
+    }
   },
 }

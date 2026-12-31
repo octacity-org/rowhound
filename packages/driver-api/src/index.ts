@@ -77,6 +77,15 @@ export {
   type BackupWriter,
 } from "./backup.ts"
 export { writeSqliteBackup } from "./backup-sqlite.ts"
+export {
+  importSql,
+  sessionRunner,
+  type ImportControl,
+  type ImportOptions,
+  type ImportProgress,
+  type ImportResult,
+  type ImportRunner,
+} from "./import.ts"
 
 export {
   allocateFreePort,

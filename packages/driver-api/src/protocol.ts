@@ -1,4 +1,5 @@
 import type { BackupOptions, BackupProgress, BackupResult } from "./backup.ts"
+import type { ImportOptions, ImportProgress, ImportResult } from "./import.ts"
 import type { ExportFormat, FetchedRows } from "./export.ts"
 import type {
   Column,
@@ -68,7 +69,12 @@ export type WorkerRequestPayload =
       options: BackupOptions
     }
   | {
-      type: "cancel-backup"
+      type: "import"
+      options: ImportOptions
+    }
+  | {
+      /** Stops the running backup or import. */
+      type: "cancel-task"
     }
   | {
       type: "close"
@@ -125,7 +131,11 @@ export type WorkerResult =
       backup: BackupResult
     }
   | {
-      type: "cancel-backup"
+      type: "import"
+      import: ImportResult
+    }
+  | {
+      type: "cancel-task"
     }
   | {
       type: "close"
@@ -136,6 +146,7 @@ export type WorkerResponse =
   | { id: number; ok: false; error: DriverError }
   | { id: number; event: "export-progress"; rowsWritten: number }
   | { id: number; event: "backup-progress"; progress: BackupProgress }
+  | { id: number; event: "import-progress"; progress: ImportProgress }
 
 export interface WorkerMessageTarget {
   postMessage(message: unknown): void

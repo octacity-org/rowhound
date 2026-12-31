@@ -4,6 +4,7 @@ import postgres from "postgres"
 import {
   createDriverError,
   encodeValue,
+  importSql,
   type Column,
   type DbObject,
   type DbObjectKind,
@@ -21,6 +22,7 @@ import {
   type TransactionState,
 } from "@rowhound/driver-api"
 import { writePostgresBackup } from "./backup.ts"
+import { postgresImportRunner } from "./import.ts"
 
 function quotePostgresIdentifier(name: string): string {
   return `"${name.replaceAll('"', '""')}"`
@@ -293,7 +295,7 @@ export function mapPostgresError(error: unknown): DriverError {
   return createDriverError("other", message, position)
 }
 
-function mapTransactionStatus(status: string | undefined): TransactionState {
+export function mapTransactionStatus(status: string | undefined): TransactionState {
   if (status === "T") return "open"
   if (status === "E") return "failed"
   return "idle"
@@ -307,7 +309,7 @@ interface PgQueryWithConnection {
   connection?: PgConnectionStatusRef
 }
 
-function readQueryConnection(query: unknown): PgConnectionStatusRef | undefined {
+export function readQueryConnection(query: unknown): PgConnectionStatusRef | undefined {
   if (typeof query === "object" && query !== null && "connection" in query) {
     const conn = (query as PgQueryWithConnection).connection
     if (typeof conn === "object" && conn !== null) {
@@ -749,6 +751,27 @@ async function openConnection(options: ReturnType<typeof buildPostgresOptions>) 
   }
 }
 
+/**
+ * An import file changes settings of its connection, such as `search_path`. A pooler would pass
+ * them on to its other clients. It shows itself by refusing a setting that PostgreSQL knows.
+ */
+async function refusePooler(
+  config: Record<string, string>,
+  secrets: Record<string, string>,
+): Promise<void> {
+  try {
+    const { sql, reserved } = await openConnection(buildPostgresOptions(config, secrets, { readOnly: true }))
+    reserved.release()
+    await sql.end({ timeout: 2 })
+  } catch (error) {
+    if (!refusedSetting((error as DriverError).message)) throw error
+    throw createDriverError(
+      "other",
+      "This connection goes through a pooler such as PgBouncer. The import would change settings that reach the pooler's other clients. Connect directly to PostgreSQL to import.",
+    )
+  }
+}
+
 /** Keeps the schema browser working, but runs no SQL from the user. */
 function withoutStatements(session: Session): Session {
   return {
@@ -833,6 +856,10 @@ export const postgresDriver: Driver = {
       async backup(options, control) {
         const [row] = await reserved`SELECT current_setting('server_version_num')::int / 10000 AS major`
         return writePostgresBackup({ config, secrets, serverMajor: Number(row!.major) }, options, control)
+      },
+      async import(options, control) {
+        await refusePooler(config, secrets)
+        return importSql(postgresImportRunner(reserved), postgresDialect, options, control)
       },
     }
   },

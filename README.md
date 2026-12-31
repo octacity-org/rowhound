@@ -125,8 +125,17 @@ finishes.
 - **Zova:** to restore, run the file in an empty SQLite file whose name ends in
   `.zova`.
 
-Rowhound has no import yet. Restore a file with the database's own program, such
-as `psql`, `sqlite3` or `duckdb`.
+## Import from SQL
+
+**File → Import from SQL…** runs an `.sql` file, such as a backup, in the
+connected database. If a statement fails, Rowhound names its line and either
+undoes the whole import or keeps what ran before it; you choose before it starts.
+Read-only connections cannot import.
+
+- **PostgreSQL:** plain files from `pg_dump` work, and `psql` is not needed.
+  Files that use other `psql` commands, such as `\connect`, stop with an error.
+- **Zova:** a backup of a whole Zova database cannot go into one that exists.
+  Import it into an empty SQLite file, as described above, and open that as Zova.
 
 ## DuckDB
 

@@ -9,6 +9,7 @@ export interface ShellCommandHandlers {
   onOpenDatabaseFile?: () => void
   onImportConnections?: () => void
   onBackUp?: () => void
+  onImportSql?: () => void
   onOpenSettings?: () => void
   onRunStatement?: () => void
   onRunAllStatements?: () => void
@@ -24,6 +25,7 @@ export interface ShellCommandHandlers {
 export interface ShellCommandAvailability {
   canSaveQuery?: () => boolean
   canBackUp?: () => boolean
+  canImportSql?: () => boolean
   canRunQuery?: () => boolean
   canExplainQuery?: () => boolean
   canCancelQuery?: () => boolean
@@ -128,6 +130,13 @@ export function createAppCommands(
       menu: "File",
       enabled: availability.canBackUp ?? false,
       run: () => (handlers.onBackUp ?? noop)(),
+    },
+    {
+      id: "file.importSql",
+      label: "Import from SQL…",
+      menu: "File",
+      enabled: availability.canImportSql ?? false,
+      run: () => (handlers.onImportSql ?? noop)(),
     },
     {
       id: "file.settings",

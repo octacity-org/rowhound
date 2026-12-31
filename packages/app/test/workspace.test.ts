@@ -35,6 +35,7 @@ let answer: string | Error
 let resultLimits: ResultLimits
 let savePath: string | null
 let suggestedNames: string[]
+let sqlFile: string | null
 let history: QueryHistoryInput[]
 let recordHistory: (entry: QueryHistoryInput) => void
 
@@ -71,6 +72,7 @@ beforeEach(() => {
   savePath = join(dir, "out", "result")
   mkdirSync(join(dir, "out"))
   suggestedNames = []
+  sqlFile = join(dir, "script.sql")
   history = []
   recordHistory = (entry) => history.push(entry)
   workspace = createWorkspace({
@@ -83,6 +85,7 @@ beforeEach(() => {
       suggestedNames.push(suggestedName)
       return savePath
     },
+    selectSqlFile: async () => sqlFile,
     async ask(options) {
       questions.push(options)
       if (answer instanceof Error) throw answer
@@ -932,5 +935,69 @@ describe("backing up to SQL", () => {
     workspace.openBackup()
     expect(workspace.backup()).toBeNull()
     expect(workspace.notice()).toBe("Connect to a database first")
+  })
+})
+
+describe("importing from SQL", () => {
+  test("runs the chosen file and shows its new tables", async () => {
+    await workspace.connect(saved())
+    const { schema } = workspace.activeTab()!.connection
+    await schema.loadSchemas()
+    await schema.toggleSchema("main")
+    writeFileSync(sqlFile!, "CREATE TABLE imported (x);\nINSERT INTO imported VALUES (1);")
+    await workspace.openImport()
+    expect(workspace.sqlImport()).toEqual({ connectionName: "Test", path: sqlFile!, status: { kind: "ready" } })
+    await workspace.startImport("undo")
+    expect(workspace.sqlImport()!.status).toEqual({ kind: "done", statements: 2, warnings: [] })
+    while (!schema.state().objectsBySchema.main?.some(({ name }) => name === "imported")) await Bun.sleep(5)
+    workspace.closeImport()
+    expect(workspace.sqlImport()).toBeNull()
+  })
+
+  test("shows an error, and can run the file again", async () => {
+    await workspace.connect(saved())
+    writeFileSync(sqlFile!, "CREATE TABLE a (x);\nnonsense;")
+    await workspace.openImport()
+    await workspace.startImport("undo")
+    expect(workspace.sqlImport()!.status).toEqual({
+      kind: "failed",
+      message: 'Line 2: near "nonsense": syntax error. Nothing was imported.',
+    })
+    writeFileSync(sqlFile!, "CREATE TABLE a (x);")
+    await workspace.startImport("undo")
+    expect(workspace.sqlImport()!.status.kind).toBe("done")
+  })
+
+  test("opens nothing without a file, a connection or the right to write", async () => {
+    await workspace.openImport()
+    expect(workspace.notice()).toBe("Connect to a database first")
+    await workspace.connect(saved())
+    sqlFile = null
+    await workspace.openImport()
+    expect(workspace.sqlImport()).toBeNull()
+    await workspace.connect(saved({ id: "c2", name: "Locked", readOnly: true }))
+    await workspace.openImport()
+    expect(workspace.notice()).toBe("Locked is read-only")
+    expect(workspace.sqlImport()).toBeNull()
+  })
+
+  test("quitting asks before it stops an import", async () => {
+    await workspace.connect(saved())
+    writeFileSync(sqlFile!, "INSERT INTO t (name) VALUES ('row');\n".repeat(500_000))
+    await workspace.openImport()
+    const running = workspace.startImport("undo")
+    answer = "Cancel"
+    expect(await workspace.confirmQuit()).toBe(false)
+    workspace.closeImport()
+    expect(workspace.sqlImport()!.status.kind).toBe("running")
+    answer = "Stop import"
+    expect(await workspace.confirmQuit()).toBe(true)
+    expect(questions.map(({ message }) => message)).toEqual(Array(2).fill("An import is running"))
+    await running
+    expect(workspace.sqlImport()!.status).toEqual({
+      kind: "failed",
+      message: "Import stopped. Nothing was imported.",
+    })
+    expect((await run("SELECT count(*) FROM t"))[0]!.outcome().kind).toBe("rows")
   })
 })

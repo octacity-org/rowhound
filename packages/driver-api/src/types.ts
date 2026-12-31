@@ -1,4 +1,5 @@
 import type { BackupControl, BackupOptions, BackupResult } from "./backup.ts"
+import type { ImportControl, ImportOptions, ImportResult } from "./import.ts"
 
 export type DriverErrorKind =
   | "connection-lost"
@@ -130,6 +131,11 @@ export interface Session {
    * only this backup. It must stop, and leave no file, when `control.signal` aborts.
    */
   backup?(options: BackupOptions, control: BackupControl): Promise<BackupResult>
+  /**
+   * Runs the statements of an SQL file. The session serves only this import. It must stop, and
+   * leave no transaction open, when `control.signal` aborts. Use `importSql`.
+   */
+  import?(options: ImportOptions, control: ImportControl): Promise<ImportResult>
 }
 
 export interface Driver {

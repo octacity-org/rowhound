@@ -15,6 +15,8 @@ import {
   type BackupContents,
   type BackupOptions,
   type BackupProgress,
+  type ImportOptions,
+  type ImportProgress,
   type Driver,
   type DriverError,
   type DriverQueryHandle,
@@ -78,6 +80,19 @@ export type BackupStatus =
   | { kind: "done"; path: string; warnings: readonly string[] }
   | { kind: "failed"; message: string }
 
+export type ImportStatus =
+  | { kind: "ready" }
+  | { kind: "running"; progress: ImportProgress | null }
+  | { kind: "done"; statements: number; warnings: readonly string[] }
+  | { kind: "failed"; message: string }
+
+/** The import dialog's state. */
+export interface ImportView {
+  readonly connectionName: string
+  readonly path: string
+  readonly status: ImportStatus
+}
+
 /** The backup dialog's state. */
 export interface BackupView {
   readonly connectionName: string
@@ -102,6 +117,8 @@ export interface WorkspaceOptions {
   recordHistory: (entry: QueryHistoryInput) => void
   /** Asks where to save a file, and resolves to `null` when the user cancels. */
   selectSavePath: (suggestedName: string, initialDirectory?: string) => Promise<string | null>
+  /** Asks for an SQL file to import. */
+  selectSqlFile: () => Promise<string | null>
   /** Shows a question and resolves to the index of the clicked button. */
   ask: (options: AskOptions) => Promise<number>
 }
@@ -138,6 +155,14 @@ export interface Workspace {
   cancelBackup(): void
   /** Does nothing while the backup runs. */
   closeBackup(): void
+  /** The open import dialog, or `null`. */
+  sqlImport: Accessor<ImportView | null>
+  /** Asks for a file and opens the import dialog for the active connection. */
+  openImport(): Promise<void>
+  startImport(onError: ImportOptions["onError"]): Promise<void>
+  cancelImport(): void
+  /** Does nothing while the import runs. */
+  closeImport(): void
   /**
    * Saves the active tab's SQL to its associated `.sql` file, or asks where to
    * save it first. With `saveAs`, always asks for a destination path.
@@ -256,6 +281,11 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   /** The last backup's end, which is after its unfinished file is gone. */
   let backupRun: Promise<void> = Promise.resolve()
   const [backupView, setBackupView] = createSignal<BackupView | null>(null)
+
+  let sqlImport: { connection: OpenConnection; view: ImportView; controller: AbortController } | null = null
+  let choosingImportFile = false
+  let importRun: Promise<void> = Promise.resolve()
+  const [importView, setImportView] = createSignal<ImportView | null>(null)
 
   function publishTabs() {
     setTabsView([...tabs])
@@ -688,6 +718,61 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     }
   }
 
+  function setImportStatus(status: ImportStatus) {
+    if (!sqlImport) return
+    sqlImport.view = { ...sqlImport.view, status }
+    setImportView(sqlImport.view)
+  }
+
+  async function openImport(): Promise<void> {
+    if (sqlImport || choosingImportFile) return
+    if (!active) {
+      setNotice("Connect to a database first")
+      return
+    }
+    const { connection } = active
+    if (connection.saved.readOnly) {
+      setNotice(`${connection.saved.name} is read-only`)
+      return
+    }
+    choosingImportFile = true
+    try {
+      const path = await options.selectSqlFile()
+      if (path === null) return
+      sqlImport = {
+        connection,
+        view: { connectionName: connection.saved.name, path, status: { kind: "ready" } },
+        controller: new AbortController(),
+      }
+      setImportView(sqlImport.view)
+    } catch (error) {
+      setNotice(toDriverError(error).message)
+    } finally {
+      choosingImportFile = false
+    }
+  }
+
+  async function startImport(onError: ImportOptions["onError"]): Promise<void> {
+    if (!sqlImport) return
+    const { connection, view } = sqlImport
+    const controller = new AbortController()
+    sqlImport.controller = controller
+    setImportStatus({ kind: "running", progress: null })
+    try {
+      const { statements, warnings } = await connection.driverConnection.import(
+        { sourcePath: view.path, onError },
+        {
+          onProgress: (progress) => setImportStatus({ kind: "running", progress }),
+          signal: controller.signal,
+        },
+      )
+      setImportStatus({ kind: "done", statements, warnings })
+    } catch (error) {
+      setImportStatus({ kind: "failed", message: toDriverError(error).message })
+    }
+    void connection.schema.refresh()
+  }
+
   async function saveTab(tab: TabRecord, saveAs: boolean): Promise<boolean> {
     if (tab.saving) return false
     tab.saving = true
@@ -799,6 +884,18 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (buttons[clicked] !== "Stop backup") return false
       backup.controller.abort()
     }
+    if (sqlImport?.view.status.kind === "running") {
+      const buttons = ["Stop import", "Cancel"]
+      const clicked = await options
+        .ask({
+          message: "An import is running",
+          detail: "Quitting stops it before the end of the file.",
+          buttons,
+        })
+        .catch(() => 1)
+      if (buttons[clicked] !== "Stop import") return false
+      sqlImport.controller.abort()
+    }
     for (const [resolution, tab] of resolutions) {
       try {
         await tab.connection.sessions[resolution](tab.id)
@@ -813,7 +910,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       }
     }
     // The app would not end before a database that runs inside it has finished its statement.
-    const stopped = Promise.all([backupRun, ...tabs.map(cancelStatement)])
+    const stopped = Promise.all([backupRun, importRun, ...tabs.map(cancelStatement)])
     await Promise.race([stopped, Bun.sleep(QUIT_CANCEL_WAIT_MS)])
     return true
   }
@@ -932,6 +1029,18 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (backup?.view.status.kind === "running") return
       backup = null
       setBackupView(null)
+    },
+    sqlImport: importView,
+    openImport,
+    startImport(onError) {
+      if (sqlImport?.view.status.kind === "running") return Promise.resolve()
+      return (importRun = startImport(onError))
+    },
+    cancelImport: () => sqlImport?.controller.abort(),
+    closeImport() {
+      if (sqlImport?.view.status.kind === "running") return
+      sqlImport = null
+      setImportView(null)
     },
     async saveQuery(saveOptions) {
       if (!active) {

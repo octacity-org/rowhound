@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js"
 import { join } from "node:path"
-import { appPaths, createSystemAppearance, render, selectSavePath, showAlert } from "@solo/solid"
+import { appPaths, createSystemAppearance, render, selectFiles, selectSavePath, showAlert } from "@solo/solid"
 import { shareWorker, type WorkerLike } from "@rowhound/driver-api"
 import { duckdbDriver } from "@rowhound/driver-duckdb"
 import { postgresDriver } from "@rowhound/driver-postgres"
@@ -33,6 +33,7 @@ import { AppShell } from "./src/shell/AppShell"
 import { connectionHex, getShellTheme, mixColours } from "./src/shell/theme"
 import { Welcome } from "./src/shell/Welcome"
 import { BackupDialog } from "./src/workspace/BackupDialog"
+import { SqlImportDialog } from "./src/workspace/SqlImportDialog"
 import { HistoryDialog } from "./src/workspace/HistoryDialog"
 import { canExplain, createWorkspace } from "./src/workspace/workspace"
 import {
@@ -115,6 +116,8 @@ function RowhoundApp() {
     recordHistory: (entry) => history().record(entry),
     selectSavePath: (suggestedName, initialDirectory) =>
       selectSavePath({ suggestedName, ...(initialDirectory ? { initialDirectory } : {}) }),
+    selectSqlFile: async () =>
+      (await selectFiles({ multiple: false, prompt: "Import" }))?.[0] ?? null,
     ask: (options) => showAlert({ ...options, level: "warning" }),
   })
   confirmQuit = workspace.confirmQuit
@@ -135,6 +138,7 @@ function RowhoundApp() {
         onOpenDatabaseFile: () => connectionActions?.openDatabaseFiles(),
         onImportConnections: () => connectionActions?.importConnections(),
         onBackUp: () => workspace.openBackup(),
+        onImportSql: () => void workspace.openImport(),
         onOpenSettings: () => setSettingsOpen(true),
         onOpenHistory: () => setHistoryOpen(true),
         onNewQueryTab: () => void workspace.newTab(),
@@ -150,6 +154,7 @@ function RowhoundApp() {
       availability={{
         canSaveQuery: () => workspace.activeTab() !== null,
         canBackUp: () => workspace.activeTab() !== null,
+        canImportSql: () => workspace.activeTab()?.connection.saved.readOnly === false,
         canRunQuery: () => workspace.activeTab()?.view().running === false,
         canExplainQuery: () => {
           const tab = workspace.activeTab()
@@ -223,6 +228,13 @@ function RowhoundApp() {
             onStart={(contents) => void workspace.startBackup(contents)}
             onCancel={workspace.cancelBackup}
             onClose={workspace.closeBackup}
+            theme={theme}
+          />
+          <SqlImportDialog
+            sqlImport={workspace.sqlImport()}
+            onStart={(onError) => void workspace.startImport(onError)}
+            onCancel={workspace.cancelImport}
+            onClose={workspace.closeImport}
             theme={theme}
           />
           <SshPromptDialog prompts={sshPrompts} theme={theme} />

@@ -6,10 +6,25 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
   let session: Session | null = null
   const queries = new Map<number, QueryHandle>()
   const cancelledQueries = new Set<number>()
-  let backup: { controller: AbortController; done: Promise<unknown> } | null = null
+  let task: { controller: AbortController; done: Promise<unknown> } | null = null
 
   const send = (response: WorkerResponse) => {
     target.postMessage(response)
+  }
+
+  /** Runs a backup or an import, which `cancel-task` and `close` stop. */
+  const runTask = async <T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    if (!session) {
+      throw createDriverError("connection-lost", "Session is not connected")
+    }
+    const controller = new AbortController()
+    const running = run(controller.signal)
+    task = { controller, done: running.catch(() => undefined) }
+    try {
+      return await running
+    } finally {
+      task = null
+    }
   }
 
   const handleMessage = async (event: { data: unknown }) => {
@@ -209,38 +224,47 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
         }
 
         case "backup": {
-          if (!session) {
-            throw createDriverError("connection-lost", "Session is not connected")
-          }
-          if (!session.backup) {
+          if (session && !session.backup) {
             throw createDriverError("other", `${driver.displayName} has no backup`)
           }
-          const controller = new AbortController()
-          const running = session.backup(request.options, {
-            onProgress(progress) {
-              send({ id: request.id, event: "backup-progress", progress })
-            },
-            signal: controller.signal,
-          })
-          backup = { controller, done: running.catch(() => undefined) }
-          try {
-            send({ id: request.id, ok: true, result: { type: "backup", backup: await running } })
-          } finally {
-            backup = null
-          }
+          const backup = await runTask((signal) =>
+            session!.backup!(request.options, {
+              onProgress(progress) {
+                send({ id: request.id, event: "backup-progress", progress })
+              },
+              signal,
+            }),
+          )
+          send({ id: request.id, ok: true, result: { type: "backup", backup } })
           return
         }
 
-        case "cancel-backup": {
-          backup?.controller.abort()
-          send({ id: request.id, ok: true, result: { type: "cancel-backup" } })
+        case "import": {
+          if (session && !session.import) {
+            throw createDriverError("other", `${driver.displayName} has no import`)
+          }
+          const imported = await runTask((signal) =>
+            session!.import!(request.options, {
+              onProgress(progress) {
+                send({ id: request.id, event: "import-progress", progress })
+              },
+              signal,
+            }),
+          )
+          send({ id: request.id, ok: true, result: { type: "import", import: imported } })
+          return
+        }
+
+        case "cancel-task": {
+          task?.controller.abort()
+          send({ id: request.id, ok: true, result: { type: "cancel-task" } })
           return
         }
 
         case "close": {
-          if (backup) {
-            backup.controller.abort()
-            await backup.done
+          if (task) {
+            task.controller.abort()
+            await task.done
           }
           queries.clear()
           cancelledQueries.clear()

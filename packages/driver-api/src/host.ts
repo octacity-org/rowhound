@@ -1,9 +1,5 @@
-import {
-  throwIfCancelled,
-  type BackupOptions,
-  type BackupProgress,
-  type BackupResult,
-} from "./backup.ts"
+import type { BackupOptions, BackupProgress, BackupResult } from "./backup.ts"
+import type { ImportOptions, ImportProgress, ImportResult } from "./import.ts"
 import type { ExportOptions, ExportResult } from "./export.ts"
 import type {
   WorkerLike,
@@ -62,6 +58,7 @@ interface PendingRequest {
   reject: (error: DriverError) => void
   onProgress?: (rowsWritten: number) => void
   onBackupProgress?: (progress: BackupProgress) => void
+  onImportProgress?: (progress: ImportProgress) => void
 }
 
 export class DriverSession {
@@ -135,6 +132,8 @@ export class DriverSession {
       if ("event" in response) {
         if (response.event === "export-progress") {
           entry.onProgress?.(response.rowsWritten)
+        } else if (response.event === "import-progress") {
+          entry.onImportProgress?.(response.progress)
         } else {
           entry.onBackupProgress?.(response.progress)
         }
@@ -261,9 +260,20 @@ export class DriverSession {
     return result.backup
   }
 
-  /** Makes a running backup reject once it has removed its unfinished file. */
-  async cancelBackup(): Promise<void> {
-    await this.send({ type: "cancel-backup" })
+  async import(
+    options: ImportOptions,
+    onProgress?: (progress: ImportProgress) => void,
+  ): Promise<ImportResult> {
+    const result = (await this.send({ type: "import", options }, { onImportProgress: onProgress })) as Extract<
+      WorkerResult,
+      { type: "import" }
+    >
+    return result.import
+  }
+
+  /** Makes a running backup or import reject once it has cleaned up. */
+  async cancelTask(): Promise<void> {
+    await this.send({ type: "cancel-task" })
   }
 
   async close(): Promise<void> {
@@ -331,7 +341,7 @@ export class DriverSession {
 
   private send(
     payload: WorkerRequestPayload,
-    listeners: Pick<PendingRequest, "onProgress" | "onBackupProgress"> = {},
+    listeners: Pick<PendingRequest, "onProgress" | "onBackupProgress" | "onImportProgress"> = {},
   ): Promise<WorkerResult> {
     if (this.closed || this.lost || !this.worker) {
       return Promise.reject(createDriverError("connection-lost", "Session is not connected"))
@@ -347,8 +357,8 @@ export class DriverSession {
 
 export class DriverConnection {
   private readonly sessions = new Set<DriverSession>()
-  /** The running backups, each with how to cancel it. */
-  private readonly backups = new Map<Promise<BackupResult>, () => void>()
+  /** The running backups and imports, each with how to cancel it. */
+  private readonly tasks = new Map<Promise<unknown>, () => void>()
   private pendingSessionOpens = 0
   private metadataSession: DriverSession | null = null
   private metadataConnecting: Promise<DriverSession> | null = null
@@ -506,54 +516,82 @@ export class DriverConnection {
   }
 
   /** Writes a backup on a read-only session of its own, so other sessions go on meanwhile. */
-  async backup(
+  backup(
     options: BackupOptions,
     control: { onProgress?: (progress: BackupProgress) => void; signal?: AbortSignal } = {},
   ): Promise<BackupResult> {
+    return this.runTask(true, "Backup cancelled", control.signal, (session) =>
+      session.backup(options, control.onProgress),
+    )
+  }
+
+  /** Runs the statements of an SQL file on a session of its own. */
+  async import(
+    options: ImportOptions,
+    control: { onProgress?: (progress: ImportProgress) => void; signal?: AbortSignal } = {},
+  ): Promise<ImportResult> {
+    if (this.options.readOnly) {
+      throw createDriverError("other", "This connection is read-only.")
+    }
+    return this.runTask(false, "Import stopped. Nothing was imported.", control.signal, (session) =>
+      session.import(options, control.onProgress),
+    )
+  }
+
+  private async runTask<T>(
+    readOnly: boolean,
+    cancelledMessage: string,
+    signal: AbortSignal | undefined,
+    run: (session: DriverSession) => Promise<T>,
+  ): Promise<T> {
     if (this.closed) {
       throw createDriverError("connection-lost", "Connection is closed")
     }
     const controller = new AbortController()
     const cancel = () => controller.abort()
-    if (control.signal?.aborted) cancel()
-    control.signal?.addEventListener("abort", cancel)
-    const running = this.runBackup(options, control.onProgress, controller.signal)
-    this.backups.set(running, cancel)
+    if (signal?.aborted) cancel()
+    signal?.addEventListener("abort", cancel)
+    const running = this.runInOwnSession(readOnly, cancelledMessage, controller.signal, run)
+    this.tasks.set(running, cancel)
     try {
       return await running
     } finally {
-      this.backups.delete(running)
-      control.signal?.removeEventListener("abort", cancel)
+      this.tasks.delete(running)
+      signal?.removeEventListener("abort", cancel)
     }
   }
 
-  private async runBackup(
-    options: BackupOptions,
-    onProgress: ((progress: BackupProgress) => void) | undefined,
+  private async runInOwnSession<T>(
+    readOnly: boolean,
+    cancelledMessage: string,
     signal: AbortSignal,
-  ): Promise<BackupResult> {
+    run: (session: DriverSession) => Promise<T>,
+  ): Promise<T> {
     const session = new DriverSession({
       createWorker: this.options.createWorker,
       resolveConfig: () => this.resolveSessionConfig(),
       secrets: this.options.secrets,
-      readOnly: true,
+      readOnly,
       onClose: () => undefined,
     })
+    const throwIfCancelled = () => {
+      if (signal.aborted) throw createDriverError("cancelled", cancelledMessage)
+    }
     let connected = false
     const cancel = () => {
-      // Until it is connected, the session has no file to remove.
-      void (connected ? session.cancelBackup() : session.close()).catch(() => undefined)
+      // Until it is connected, the session has nothing to clean up.
+      void (connected ? session.cancelTask() : session.close()).catch(() => undefined)
     }
     signal.addEventListener("abort", cancel)
     try {
-      throwIfCancelled(signal)
+      throwIfCancelled()
       await session.connect()
-      throwIfCancelled(signal)
+      throwIfCancelled()
       connected = true
-      return await session.backup(options, onProgress)
+      return await run(session)
     } catch (error) {
       // A session that closes while it connects reports that instead.
-      throwIfCancelled(signal)
+      if (!connected) throwIfCancelled()
       throw error
     } finally {
       await session.close()
@@ -563,8 +601,8 @@ export class DriverConnection {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    for (const cancel of this.backups.values()) cancel()
-    await Promise.allSettled(this.backups.keys())
+    for (const cancel of this.tasks.values()) cancel()
+    await Promise.allSettled(this.tasks.keys())
     const toClose: DriverSession[] = [...this.sessions]
     if (this.metadataSession) {
       toClose.push(this.metadataSession)

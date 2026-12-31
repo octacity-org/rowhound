@@ -73,6 +73,10 @@ All types live in `@rowhound/driver-api` (`packages/driver-api/src/types.ts`):
     `control.onProgress`, and stop when `control.signal` aborts. Return a warning
     for each thing that is not in the file. `DriverConnection` runs it in a
     read-only session of its own.
+  - `import?(options, control)`: optional. Runs an SQL file. Use `importSql`,
+    which splits the file into statements, handles the transaction and errors,
+    reports progress and stops when `control.signal` aborts. `DriverConnection`
+    runs it in a session of its own and refuses read-only connections.
   - `close()`: releases all statements and closes the connection cleanly.
 - **`QueryHandle`** streams results in batches:
   - `columns()` returns `Column[]` (`name`, `type`, optional `nullable`).

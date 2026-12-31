@@ -2,6 +2,9 @@ import { existsSync } from "node:fs"
 import {
   createDriverError,
   encodeValue,
+  importSql,
+  sessionRunner,
+  toDriverError,
   writeSqliteBackup,
   type CellValue,
   type Column,
@@ -540,13 +543,21 @@ export const zovaDriver: Driver = {
     const execute = (sql: string, params?: unknown[]): QueryHandle =>
       createZovaQueryHandle(db, onStart, onStatementSucceeded, sql, params)
 
+    const transaction = async (): Promise<TransactionState> => (inTransaction ? "open" : "idle")
+
     return {
       introspect,
       execute,
       backup: (options, control) => writeSqliteBackup(execute, options, control),
-      async transaction(): Promise<TransactionState> {
-        return inTransaction ? "open" : "idle"
-      },
+      import: (options, control) =>
+        importSql(sessionRunner({ execute, transaction }), zovaDialect, options, control).catch((error) => {
+          if (!/table _zova_meta already exists/.test(toDriverError(error).message)) throw error
+          throw createDriverError(
+            "other",
+            "This file is a backup of a whole Zova database, so it cannot go into one that exists. Create a SQLite database file whose name ends in .zova, import the backup there, then open that file as Zova.",
+          )
+        }),
+      transaction,
       async close(): Promise<void> {
         closeUnfinished?.()
         if (!db.closed) {
