@@ -103,7 +103,7 @@ export function WorkspaceHeader(props: PaneProps) {
           <Icon name="lock" colour={theme().textMuted} size={13} />
         </Show>
       </View>
-      <Show when={view()}>
+      <Show when={view() && !workspace.diagram()}>
         <Show
           when={!view()!.running}
           fallback={
@@ -491,6 +491,7 @@ export function SchemaPane(props: PaneProps) {
             quoteIdentifier={connection.driver.dialect.quoteIdentifier}
             onSelectTop100={(sql) => void props.workspace.openQuery(sql)}
             onBackUp={(scope) => props.workspace.openBackup(scope)}
+            onDiagram={(schema) => void props.workspace.openDiagram(schema)}
             onGenerate={
               connection.saved.readOnly
                 ? undefined

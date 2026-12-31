@@ -1050,3 +1050,24 @@ describe("generating data", () => {
     expect(workspace.generate()!.status).toEqual({ kind: "failed", message: "Stopped. No rows were added." })
   })
 })
+
+describe("the diagram", () => {
+  test("shows the tables of a schema until something else needs the editor", async () => {
+    await workspace.openDiagram()
+    expect(workspace.notice()).toBe("Connect to a database first")
+    await workspace.connect(saved())
+    await workspace.openDiagram()
+    const { schema, status } = workspace.diagram()!
+    expect(schema).toBe("main")
+    expect(status.kind === "ready" && status.model.tables.map(({ name }) => name)).toEqual(["t"])
+    workspace.closeDiagram()
+    expect(workspace.diagram()).toBeNull()
+    await workspace.openDiagram("main")
+    await workspace.openQuery("SELECT 1")
+    expect(workspace.diagram()).toBeNull()
+    const loading = workspace.openDiagram("main")
+    workspace.closeDiagram()
+    await loading
+    expect(workspace.diagram()).toBeNull()
+  })
+})

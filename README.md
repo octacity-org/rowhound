@@ -137,6 +137,18 @@ Read-only connections cannot import.
 - **Zova:** a backup of a whole Zova database cannot go into one that exists.
   Import it into an empty SQLite file, as described above, and open that as Zova.
 
+## ER diagrams
+
+**View → ER Diagram** draws the tables of a schema and the foreign keys between
+them. You can also right-click a schema in the sidebar and choose **Show
+diagram**. Rowhound places the tables, and you can drag them elsewhere. Drag the
+background or scroll to move around, and hold Cmd or Ctrl while scrolling to
+zoom. Click a table to highlight its links.
+
+At the ends of a link, a crow's foot means many rows, a bar means one, and a
+circle means that the link can be empty. The diagram is only for viewing: it
+does not change your tables, and Rowhound does not save where you moved them.
+
 ## Generate data
 
 **File → Generate Data…** adds made-up rows to the tables of a schema, up to

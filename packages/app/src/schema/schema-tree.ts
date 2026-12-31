@@ -55,6 +55,7 @@ export interface SchemaContextMenuCallbacks {
   onSelectTop100?: (sql: string) => void
   onCopyName?: (name: string) => void
   onBackUp?: (scope: { schema: string; table?: string }) => void
+  onDiagram?: (schema: string) => void
   /** Left out for a connection that cannot write. */
   onGenerate?: (scope: { schema: string; table?: string }) => void
 }
@@ -146,6 +147,11 @@ export function getSchemaContextMenuItems(
         id: "schema.copyName",
         label: "Copy name",
         run: () => copy(target.schema),
+      },
+      {
+        id: "schema.diagram",
+        label: "Show diagram",
+        run: () => callbacks.onDiagram?.(target.schema),
       },
       {
         id: "schema.backUp",

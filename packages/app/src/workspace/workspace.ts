@@ -19,6 +19,7 @@ import {
   type GenerateProgress,
   type GenerateResult,
   type ImportOptions,
+  type ObjectDetail,
   type ImportProgress,
   type Driver,
   type DriverError,
@@ -29,6 +30,7 @@ import {
 } from "@rowhound/driver-api"
 import type { StatementRange } from "@rowhound/sql-syntax"
 import type { TextareaController } from "@solo/solid"
+import { buildDiagram, type DiagramModel } from "../diagram/diagram"
 import { createOpenConnection, type OpenConnection } from "../connections/open-connection"
 import { SSH_SECRET_FIELDS, type SavedConnection } from "../connections/store"
 import { createHighlighter, type Highlighter } from "../editor/highlight"
@@ -114,6 +116,17 @@ export interface GenerateView {
   readonly status: GenerateStatus
 }
 
+/** The state of the diagram of a schema's tables. */
+export interface DiagramView {
+  readonly connectionName: string
+  readonly schemas: readonly string[]
+  readonly schema: string
+  readonly status:
+    | { kind: "loading" }
+    | { kind: "ready"; model: DiagramModel }
+    | { kind: "failed"; message: string }
+}
+
 /** The backup dialog's state. */
 export interface BackupView {
   readonly connectionName: string
@@ -193,6 +206,11 @@ export interface Workspace {
   cancelGenerate(): void
   /** Does nothing while rows are being added. */
   closeGenerate(): void
+  /** The open diagram, which hides the editor, or `null`. */
+  diagram: Accessor<DiagramView | null>
+  /** Shows a schema of the active connection as a diagram. */
+  openDiagram(schema?: string): Promise<void>
+  closeDiagram(): void
   /**
    * Saves the active tab's SQL to its associated `.sql` file, or asks where to
    * save it first. With `saveAs`, always asks for a destination path.
@@ -237,6 +255,8 @@ interface TabRecord extends QueryTab {
   publish(): void
 }
 
+/** How many tables a diagram asks the database about at the same time. */
+const DESCRIBED_AT_ONCE = 20
 const CONFIRM_TEXT_LIMIT = 500
 const QUIT_CANCEL_WAIT_MS = 2000
 
@@ -321,6 +341,13 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   let generateRun: Promise<void> = Promise.resolve()
   const [generateView, setGenerateView] = createSignal<GenerateView | null>(null)
 
+  let diagram: DiagramView | null = null
+  const [diagramView, setDiagramView] = createSignal<DiagramView | null>(null)
+  function showDiagram(next: DiagramView | null) {
+    diagram = next
+    setDiagramView(next)
+  }
+
   function publishTabs() {
     setTabsView([...tabs])
     setActiveView(active)
@@ -328,6 +355,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
 
   function activate(tab: TabRecord) {
     active = tab
+    showDiagram(null)
     publishTabs()
   }
 
@@ -394,6 +422,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   async function connect(saved: SavedConnection): Promise<void> {
     const open = tabs.find((tab) => tab.connection.saved.id === saved.id)
     if (open) {
+      showDiagram(null)
       if (active?.connection !== open.connection) activate(open)
       return
     }
@@ -609,6 +638,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
 
   /** Puts `sql` in the active tab if it is empty, otherwise in a new one. */
   async function placeQuery(sql: string): Promise<TabRecord | null> {
+    showDiagram(null)
     if (!active) return null
     let tab = active
     if (tab.running || tab.highlighter.document.text !== "") {
@@ -811,6 +841,47 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     if (!generate) return
     generate.view = { ...generate.view, ...changes }
     setGenerateView(generate.view)
+  }
+
+  async function openDiagram(schema?: string): Promise<void> {
+    if (!active) {
+      setNotice("Connect to a database first")
+      return
+    }
+    const { connection } = active
+    let shown: DiagramView = {
+      connectionName: connection.saved.name,
+      schemas: diagram?.schemas ?? [],
+      schema: schema ?? "",
+      status: { kind: "loading" },
+    }
+    showDiagram(shown)
+    /** Does nothing once another diagram, or none, is shown. */
+    const update = (changes: Partial<DiagramView>) => {
+      if (diagram !== shown) return false
+      shown = { ...shown, ...changes }
+      showDiagram(shown)
+      return true
+    }
+    try {
+      const { introspect } = await connection.driverConnection.metadata()
+      const schemas = await introspect.schemas()
+      const usual = schemas.find((name) => name === "public" || name === "main")
+      const chosen = schema ?? usual ?? schemas[0] ?? ""
+      if (!update({ schemas, schema: chosen })) return
+      const objects = await introspect.objects(chosen)
+      const names = objects.filter(({ kind }) => kind === "table").map(({ name }) => name)
+      const details = new Map<string, ObjectDetail>()
+      for (let at = 0; at < names.length; at += DESCRIBED_AT_ONCE) {
+        const some = names.slice(at, at + DESCRIBED_AT_ONCE)
+        const found = await Promise.all(some.map((name) => introspect.describe(chosen, name)))
+        if (diagram !== shown) return
+        some.forEach((name, index) => details.set(name, found[index]!))
+      }
+      update({ status: { kind: "ready", model: buildDiagram(chosen, details) } })
+    } catch (error) {
+      update({ status: { kind: "failed", message: toDriverError(error).message } })
+    }
   }
 
   async function openGenerate(scope?: { schema: string; table?: string }): Promise<void> {
@@ -1167,6 +1238,9 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       sqlImport = null
       setImportView(null)
     },
+    diagram: diagramView,
+    openDiagram,
+    closeDiagram: () => showDiagram(null),
     generate: generateView,
     openGenerate,
     selectGenerateSchema,
@@ -1215,6 +1289,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       const connections = new Set(tabs.map((tab) => tab.connection))
       tabs = []
       active = null
+      showDiagram(null)
       publishTabs()
       for (const connection of connections) {
         await connection.driverConnection.close().catch(() => undefined)

@@ -162,6 +162,12 @@ describe("Schema browser (#21)", () => {
       .run()
     expect(onBackUp).toHaveBeenLastCalledWith({ schema: "main" })
 
+    const onDiagram = vi.fn()
+    getSchemaContextMenuItems({ kind: "schema", schema: "main" }, { onDiagram })
+      .find((item) => item.id === "schema.diagram")!
+      .run()
+    expect(onDiagram).toHaveBeenCalledWith("main")
+
     const onGenerate = vi.fn()
     const table = { kind: "object", schema: "main", name: "users", objectKind: "table" } as const
     const generateItem = (target: Parameters<typeof getSchemaContextMenuItems>[0], callbacks = {}) =>

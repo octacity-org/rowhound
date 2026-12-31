@@ -11,6 +11,7 @@ export interface ShellCommandHandlers {
   onBackUp?: () => void
   onImportSql?: () => void
   onGenerateData?: () => void
+  onShowDiagram?: () => void
   onOpenSettings?: () => void
   onRunStatement?: () => void
   onRunAllStatements?: () => void
@@ -28,6 +29,7 @@ export interface ShellCommandAvailability {
   canBackUp?: () => boolean
   canImportSql?: () => boolean
   canGenerateData?: () => boolean
+  canShowDiagram?: () => boolean
   canRunQuery?: () => boolean
   canExplainQuery?: () => boolean
   canCancelQuery?: () => boolean
@@ -208,6 +210,13 @@ export function createAppCommands(
       shortcut: "cmd-shift-h",
       menu: "View",
       run: () => (handlers.onOpenHistory ?? noop)(),
+    },
+    {
+      id: "view.diagram",
+      label: "ER Diagram",
+      menu: "View",
+      enabled: availability.canShowDiagram ?? false,
+      run: () => (handlers.onShowDiagram ?? noop)(),
     },
     {
       id: "view.toggleSidebar",

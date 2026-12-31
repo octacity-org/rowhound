@@ -63,7 +63,8 @@ All types live in `@rowhound/driver-api` (`packages/driver-api/src/types.ts`):
   - `introspect`: lists schemas, objects (`table`, `view`, `materialized-view`),
     and table/view details (`columns`, `indexes`, `constraints`). Generating data
     relies on `generated` (the database makes the values) and `enumValues` of a
-    column, and on the `definition` of a check.
+    column, and on the `definition` of a check. Diagrams use the foreign keys,
+    with `referencedSchema` for a table in another schema.
   - `execute(sql, params?)`: returns a lazy `QueryHandle`.
   - `cancel?(handle)`: optional cooperative query cancellation. If omitted,
     `DriverConnection` terminates the Worker and reconnects automatically.

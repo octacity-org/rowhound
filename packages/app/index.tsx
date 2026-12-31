@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js"
+import { createSignal, Show } from "solid-js"
 import { join } from "node:path"
 import { appPaths, createSystemAppearance, render, selectFiles, selectSavePath, showAlert } from "@solo/solid"
 import { shareWorker, type WorkerLike } from "@rowhound/driver-api"
@@ -33,6 +33,7 @@ import { AppShell } from "./src/shell/AppShell"
 import { connectionHex, getShellTheme, mixColours } from "./src/shell/theme"
 import { Welcome } from "./src/shell/Welcome"
 import { BackupDialog } from "./src/workspace/BackupDialog"
+import { DiagramPane } from "./src/diagram/DiagramPane"
 import { GenerateDialog } from "./src/workspace/GenerateDialog"
 import { SqlImportDialog } from "./src/workspace/SqlImportDialog"
 import { HistoryDialog } from "./src/workspace/HistoryDialog"
@@ -141,6 +142,7 @@ function RowhoundApp() {
         onBackUp: () => workspace.openBackup(),
         onImportSql: () => void workspace.openImport(),
         onGenerateData: () => void workspace.openGenerate(),
+        onShowDiagram: () => void workspace.openDiagram(),
         onOpenSettings: () => setSettingsOpen(true),
         onOpenHistory: () => setHistoryOpen(true),
         onNewQueryTab: () => void workspace.newTab(),
@@ -158,10 +160,11 @@ function RowhoundApp() {
         canBackUp: () => workspace.activeTab() !== null,
         canImportSql: () => workspace.activeTab()?.connection.saved.readOnly === false,
         canGenerateData: () => workspace.activeTab()?.connection.saved.readOnly === false,
-        canRunQuery: () => workspace.activeTab()?.view().running === false,
+        canShowDiagram: () => workspace.activeTab() !== null,
+        canRunQuery: () => !workspace.diagram() && workspace.activeTab()?.view().running === false,
         canExplainQuery: () => {
           const tab = workspace.activeTab()
-          return Boolean(tab && canExplain(tab.connection) && !tab.view().running)
+          return Boolean(tab && !workspace.diagram() && canExplain(tab.connection) && !tab.view().running)
         },
         canCancelQuery: () => workspace.activeTab()?.view().running === true,
         canManageTransaction: () => {
@@ -198,6 +201,17 @@ function RowhoundApp() {
             onOpenDatabaseFile={() => connectionActions?.openDatabaseFiles()}
           />
         )
+      }
+      covered={() => workspace.diagram() !== null}
+      cover={
+        <Show when={workspace.diagram()}>
+          <DiagramPane
+            diagram={workspace.diagram()!}
+            onSchema={(schema) => void workspace.openDiagram(schema)}
+            onClose={workspace.closeDiagram}
+            theme={theme}
+          />
+        </Show>
       }
       editor={<EditorPane workspace={workspace} theme={theme} />}
       results={<ResultsPane workspace={workspace} theme={theme} />}

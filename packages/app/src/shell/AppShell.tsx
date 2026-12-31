@@ -40,6 +40,9 @@ export interface AppShellProps {
   headerColour?: Accessor<string>
   /** Takes the place of the editor and the results while it is set. */
   welcome?: Accessor<SoloSolidNode | null>
+  /** Shown instead of the editor and the results, which stay as they are, while `covered`. */
+  cover?: SoloSolidNode
+  covered?: Accessor<boolean>
   editor?: SoloSolidNode
   results?: SoloSolidNode
   status?: SoloSolidNode
@@ -388,16 +391,25 @@ export function AppShell(props: AppShellProps) {
               </View>
             }
           >
+            <Show when={props.covered?.()}>
+              <View
+                testId="cover-pane"
+                style={{ display: "flex", flexDirection: "column", flexGrow: 1, height: 0, minHeight: 0 }}
+              >
+                {props.cover}
+              </View>
+            </Show>
             <View
               onLayout={(event) => {
                 panes = { top: event.y ?? 0, height: event.height ?? 0 }
               }}
               style={{
-                flexGrow: 1,
+                flexGrow: props.covered?.() ? 0 : 1,
                 height: 0,
                 minHeight: 0,
                 display: "flex",
                 flexDirection: "column",
+                overflow: "hidden",
               }}
             >
               <View
