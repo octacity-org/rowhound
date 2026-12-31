@@ -27,8 +27,8 @@ Editing a PostgreSQL connection:
 
 Packages are for macOS (Apple silicon), Linux (x64) and Windows (x64), and are
 published only on
-[GitHub Releases](https://github.com/octacity-org/rowhound/releases). There is
-no release yet; until the first one, build from source.
+[GitHub Releases](https://github.com/octacity-org/rowhound/releases). So far,
+the app has only been tried on macOS.
 
 **macOS and Linux:**
 
