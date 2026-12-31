@@ -1,3 +1,5 @@
+import type { BackupControl, BackupOptions, BackupResult } from "./backup.ts"
+
 export type DriverErrorKind =
   | "connection-lost"
   | "auth"
@@ -123,6 +125,11 @@ export interface Session {
   transaction?(): Promise<TransactionState>
   close(): Promise<void>
   extras?: Record<string, Extra>
+  /**
+   * Writes the database, or a part of it, to a file as SQL that makes it again. The session serves
+   * only this backup. It must stop, and leave no file, when `control.signal` aborts.
+   */
+  backup?(options: BackupOptions, control: BackupControl): Promise<BackupResult>
 }
 
 export interface Driver {

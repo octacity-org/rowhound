@@ -8,12 +8,14 @@ import {
 } from "@duckdb/node-api"
 import {
   createDriverError,
+  throwIfCancelled,
   type Column,
   type QueryHandle,
   type Row,
   type Session,
   type TransactionState,
 } from "@rowhound/driver-api"
+import { writeDuckDbBackup } from "./backup.ts"
 import { toDuckDbError } from "./errors.ts"
 import { createIntrospector } from "./introspect.ts"
 import { columnTypeName, encodeDuckDbValue, toParameter } from "./values.ts"
@@ -275,6 +277,21 @@ export async function openSession(path: string, readOnly: boolean): Promise<Sess
         transactionMayHaveChanged = false
         return transactionState
       })
+    },
+
+    async backup(options, control) {
+      let done = false
+      const stop = () => void interruptWhile(() => !done)
+      control.signal.addEventListener("abort", stop)
+      try {
+        return await useConnection((connection) => writeDuckDbBackup(connection, options, control))
+      } catch (error) {
+        throwIfCancelled(control.signal)
+        throw error
+      } finally {
+        done = true
+        control.signal.removeEventListener("abort", stop)
+      }
     },
 
     extras: {

@@ -34,6 +34,7 @@ let questions: AskOptions[]
 let answer: string | Error
 let resultLimits: ResultLimits
 let savePath: string | null
+let suggestedNames: string[]
 let history: QueryHistoryInput[]
 let recordHistory: (entry: QueryHistoryInput) => void
 
@@ -69,6 +70,7 @@ beforeEach(() => {
   resultLimits = DEFAULT_RESULT_LIMITS
   savePath = join(dir, "out", "result")
   mkdirSync(join(dir, "out"))
+  suggestedNames = []
   history = []
   recordHistory = (entry) => history.push(entry)
   workspace = createWorkspace({
@@ -77,7 +79,10 @@ beforeEach(() => {
     createWorker: () => new Worker(sqliteWorkerUrl) as unknown as WorkerLike,
     resultLimits: () => resultLimits,
     recordHistory: (entry) => recordHistory(entry),
-    selectSavePath: async () => savePath,
+    async selectSavePath(suggestedName) {
+      suggestedNames.push(suggestedName)
+      return savePath
+    },
     async ask(options) {
       questions.push(options)
       if (answer instanceof Error) throw answer
@@ -832,5 +837,100 @@ describe("DuckDB", () => {
     expect(await find("SELECT 1;\nSELECT 'é' form t;", 3)).toBeNull()
     expect(await find("FROM missing SELECT * EXCLUDE (id)")).toBeNull()
     expect(await find("")).toBeNull()
+  })
+})
+
+describe("backing up to SQL", () => {
+  /** Enough rows for a backup to be still running when the test acts on it. */
+  async function connectToLargeDatabase() {
+    await workspace.connect(saved())
+    await run(
+      "WITH RECURSIVE n(x) AS (SELECT 10 UNION ALL SELECT x + 1 FROM n WHERE x < 500000) INSERT INTO t SELECT x, 'row' FROM n",
+    )
+  }
+
+  test("asks for a file and writes the chosen part to it", async () => {
+    await workspace.connect(saved({ name: "Shop: a/b" }))
+    workspace.openBackup({ schema: "main", table: "t" })
+    expect(workspace.backup()).toMatchObject({
+      scope: { schema: "main", table: "t" },
+      status: { kind: "ready" },
+    })
+    await workspace.startBackup("structure")
+    const path = join(dir, "out", "result.sql")
+    expect(suggestedNames).toEqual(["Shop- a-b main.t.sql"])
+    expect(workspace.backup()!.status).toEqual({ kind: "done", path, warnings: [] })
+    expect(readFileSync(path, "utf8")).toContain("CREATE TABLE t")
+    expect(readFileSync(path, "utf8")).not.toContain("INSERT INTO")
+    workspace.closeBackup()
+    expect(workspace.backup()).toBeNull()
+  })
+
+  test("goes back to the choice when no file is chosen, and shows why a backup failed", async () => {
+    await workspace.connect(saved())
+    workspace.openBackup()
+    savePath = null
+    await workspace.startBackup("all")
+    expect(workspace.backup()!.status).toEqual({ kind: "ready" })
+    savePath = join(dir, "missing", "b.sql")
+    await workspace.startBackup("all")
+    expect(workspace.backup()!.status).toEqual({
+      kind: "failed",
+      message: expect.stringContaining("ENOENT"),
+    })
+  })
+
+  test("does not replace a file that the save dialog did not ask about", async () => {
+    await workspace.connect(saved())
+    const path = join(dir, "out", "result.sql")
+    writeFileSync(path, "old")
+    workspace.openBackup()
+    answer = "Cancel"
+    await workspace.startBackup("all")
+    expect(questions[0]!.message).toBe("result.sql already exists")
+    expect(workspace.backup()!.status).toEqual({ kind: "ready" })
+    expect(readFileSync(path, "utf8")).toBe("old")
+  })
+
+  test("shows progress, stays open while it runs, and can be cancelled", async () => {
+    await connectToLargeDatabase()
+    workspace.openBackup()
+    const running = workspace.startBackup("all")
+    const status = () => workspace.backup()!.status
+    for (;;) {
+      const now = status()
+      if (now.kind === "running" && now.progress?.rowsWritten) break
+      await Bun.sleep(1)
+    }
+    expect(status()).toMatchObject({ progress: { object: "t" } })
+    workspace.closeBackup()
+    expect(status().kind).toBe("running")
+    // Queries go on meanwhile.
+    expect((await run("SELECT 1"))[0]!.outcome().kind).toBe("rows")
+    workspace.cancelBackup()
+    await running
+    expect(status()).toEqual({ kind: "ready" })
+    expect(readdirSync(join(dir, "out"))).toEqual([])
+  })
+
+  test("quitting asks before it stops a backup", async () => {
+    await connectToLargeDatabase()
+    workspace.openBackup()
+    const running = workspace.startBackup("all")
+    while (workspace.backup()!.status.kind !== "running") await Bun.sleep(1)
+    answer = "Cancel"
+    expect(await workspace.confirmQuit()).toBe(false)
+    expect(workspace.backup()!.status.kind).toBe("running")
+    answer = "Stop backup"
+    expect(await workspace.confirmQuit()).toBe(true)
+    expect(questions.map(({ message }) => message)).toEqual(Array(2).fill("A backup is running"))
+    await running
+    expect(readdirSync(join(dir, "out"))).toEqual([])
+  })
+
+  test("needs a connection", () => {
+    workspace.openBackup()
+    expect(workspace.backup()).toBeNull()
+    expect(workspace.notice()).toBe("Connect to a database first")
   })
 })

@@ -6,6 +6,7 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
   let session: Session | null = null
   const queries = new Map<number, QueryHandle>()
   const cancelledQueries = new Set<number>()
+  let backup: { controller: AbortController; done: Promise<unknown> } | null = null
 
   const send = (response: WorkerResponse) => {
     target.postMessage(response)
@@ -207,7 +208,40 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
           return
         }
 
+        case "backup": {
+          if (!session) {
+            throw createDriverError("connection-lost", "Session is not connected")
+          }
+          if (!session.backup) {
+            throw createDriverError("other", `${driver.displayName} has no backup`)
+          }
+          const controller = new AbortController()
+          const running = session.backup(request.options, {
+            onProgress(progress) {
+              send({ id: request.id, event: "backup-progress", progress })
+            },
+            signal: controller.signal,
+          })
+          backup = { controller, done: running.catch(() => undefined) }
+          try {
+            send({ id: request.id, ok: true, result: { type: "backup", backup: await running } })
+          } finally {
+            backup = null
+          }
+          return
+        }
+
+        case "cancel-backup": {
+          backup?.controller.abort()
+          send({ id: request.id, ok: true, result: { type: "cancel-backup" } })
+          return
+        }
+
         case "close": {
+          if (backup) {
+            backup.controller.abort()
+            await backup.done
+          }
           queries.clear()
           cancelledQueries.clear()
           if (session) {

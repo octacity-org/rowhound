@@ -54,6 +54,7 @@ export interface SchemaContextMenuCallbacks {
   quoteIdentifier?: (name: string) => string
   onSelectTop100?: (sql: string) => void
   onCopyName?: (name: string) => void
+  onBackUp?: (scope: { schema: string; table?: string }) => void
 }
 
 export interface SchemaContextMenuItem {
@@ -115,11 +116,18 @@ export function getSchemaContextMenuItems(
         run: () => callbacks.onSelectTop100?.(buildSelectTop100Sql(target.schema, target.name, quote)),
       })
     }
-    items.push({
-      id: "schema.copyName",
-      label: "Copy name",
-      run: () => copy(`${target.schema}.${target.name}`),
-    })
+    items.push(
+      {
+        id: "schema.copyName",
+        label: "Copy name",
+        run: () => copy(`${target.schema}.${target.name}`),
+      },
+      {
+        id: "schema.backUp",
+        label: "Back up to SQL…",
+        run: () => callbacks.onBackUp?.({ schema: target.schema, table: target.name }),
+      },
+    )
     return items
   }
 
@@ -129,6 +137,11 @@ export function getSchemaContextMenuItems(
         id: "schema.copyName",
         label: "Copy name",
         run: () => copy(target.schema),
+      },
+      {
+        id: "schema.backUp",
+        label: "Back up to SQL…",
+        run: () => callbacks.onBackUp?.({ schema: target.schema }),
       },
     ]
   }

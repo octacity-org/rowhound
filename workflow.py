@@ -127,6 +127,13 @@ done
 docker logs postgres-tls
 exit 1
 """
+
+# The backup tests run pg_dump, which has to be as new as the server. The runner has an older one.
+INSTALL_PG_DUMP = """
+set -euo pipefail
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+sudo apt-get install -y postgresql-client-17
+"""
 PG_URLS = {
     "ROWHOUND_PG_URL": f"postgres://{PG_LOGIN}@127.0.0.1:5432/rowhound_test",
     "ROWHOUND_PG_TLS_URL": (
@@ -165,6 +172,7 @@ def check(stage):
     def linux_test(ctx):
         run(ctx, "bash", "-c", START_TLS_POSTGRES, env=PG_ENV)
         run(ctx, "bash", "-c", START_BASTION)
+        run(ctx, "bash", "-c", INSTALL_PG_DUMP)
         run(ctx, "bun", "install", "--frozen-lockfile")
         for package in ("driver-api", "driver-duckdb", "driver-sqlite", "driver-zova", "sql-syntax"):
             run(ctx, "bun", "run", "--cwd", f"packages/{package}", "test")

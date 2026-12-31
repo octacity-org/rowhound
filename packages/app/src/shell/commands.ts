@@ -8,6 +8,7 @@ export interface ShellCommandHandlers {
   onNewDatabaseFile?: () => void
   onOpenDatabaseFile?: () => void
   onImportConnections?: () => void
+  onBackUp?: () => void
   onOpenSettings?: () => void
   onRunStatement?: () => void
   onRunAllStatements?: () => void
@@ -22,6 +23,7 @@ export interface ShellCommandHandlers {
 
 export interface ShellCommandAvailability {
   canSaveQuery?: () => boolean
+  canBackUp?: () => boolean
   canRunQuery?: () => boolean
   canExplainQuery?: () => boolean
   canCancelQuery?: () => boolean
@@ -119,6 +121,13 @@ export function createAppCommands(
       label: "Import PostgreSQL Connections…",
       menu: "File",
       run: () => (handlers.onImportConnections ?? noop)(),
+    },
+    {
+      id: "file.backUp",
+      label: "Back Up to SQL…",
+      menu: "File",
+      enabled: availability.canBackUp ?? false,
+      run: () => (handlers.onBackUp ?? noop)(),
     },
     {
       id: "file.settings",

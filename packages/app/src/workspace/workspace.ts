@@ -12,6 +12,9 @@ import { createSignal, type Accessor } from "solid-js"
 import {
   createDriverError,
   toDriverError,
+  type BackupContents,
+  type BackupOptions,
+  type BackupProgress,
   type Driver,
   type DriverError,
   type DriverQueryHandle,
@@ -69,6 +72,19 @@ export interface QueryTab {
   view: Accessor<TabView>
 }
 
+export type BackupStatus =
+  | { kind: "ready" }
+  | { kind: "running"; progress: BackupProgress | null }
+  | { kind: "done"; path: string; warnings: readonly string[] }
+  | { kind: "failed"; message: string }
+
+/** The backup dialog's state. */
+export interface BackupView {
+  readonly connectionName: string
+  readonly scope?: BackupOptions["scope"]
+  readonly status: BackupStatus
+}
+
 export interface AskOptions {
   message: string
   detail: string
@@ -113,6 +129,15 @@ export interface Workspace {
   showResult(tab: QueryTab, result: StatementResult): void
   /** Asks for a file and writes all rows of the result to it, also those not loaded yet. */
   exportResult(tab: QueryTab, result: StatementResult, format: ExportFormat): Promise<void>
+  /** The open backup dialog, or `null`. */
+  backup: Accessor<BackupView | null>
+  /** Opens the dialog for the active connection's database, or for a part of it. */
+  openBackup(scope?: BackupOptions["scope"]): void
+  /** Asks for a file and writes the backup to it. */
+  startBackup(contents: BackupContents): Promise<void>
+  cancelBackup(): void
+  /** Does nothing while the backup runs. */
+  closeBackup(): void
   /**
    * Saves the active tab's SQL to its associated `.sql` file, or asks where to
    * save it first. With `saveAs`, always asks for a destination path.
@@ -225,6 +250,12 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   const [activeView, setActiveView] = createSignal<QueryTab | null>(null)
   const [connectError, setConnectError] = createSignal<string | null>(null)
   const [notice, setNotice] = createSignal<string | null>(null)
+
+  let backup: { connection: OpenConnection; view: BackupView; controller: AbortController } | null = null
+  let choosingBackupFile = false
+  /** The last backup's end, which is after its unfinished file is gone. */
+  let backupRun: Promise<void> = Promise.resolve()
+  const [backupView, setBackupView] = createSignal<BackupView | null>(null)
 
   function publishTabs() {
     setTabsView([...tabs])
@@ -581,6 +612,82 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     }
   }
 
+  /** Asks where to save a `.sql` file. Resolves to `null` when the user cancels. */
+  async function askSqlPath(suggestedName: string, directory?: string): Promise<string | null> {
+    const chosen = await options.selectSavePath(suggestedName, directory)
+    if (chosen === null) return null
+    const path = ensureSqlExtension(chosen)
+    // The save dialog asked about the name without the extension.
+    if (path !== chosen && pathExists(path)) {
+      const buttons = ["Replace", "Cancel"]
+      const clicked = await options.ask({
+        message: `${fileNameFromPath(path)} already exists`,
+        detail: "Replacing it overwrites the existing file.",
+        buttons,
+      })
+      if (buttons[clicked] !== "Replace") return null
+    }
+    return path
+  }
+
+  function setBackupStatus(status: BackupStatus) {
+    if (!backup) return
+    backup.view = { ...backup.view, status }
+    setBackupView(backup.view)
+  }
+
+  function openBackup(scope?: BackupOptions["scope"]) {
+    if (backup) return
+    if (!active) {
+      setNotice("Connect to a database first")
+      return
+    }
+    const { connection } = active
+    backup = {
+      connection,
+      view: { connectionName: connection.saved.name, scope, status: { kind: "ready" } },
+      controller: new AbortController(),
+    }
+    setBackupView(backup.view)
+  }
+
+  async function startBackup(contents: BackupContents): Promise<void> {
+    if (!backup) return
+    const { connection, view } = backup
+    const { scope } = view
+    const part = scope ? ` ${[scope.schema, scope.table].filter((name) => name !== undefined).join(".")}` : ""
+    const name = `${view.connectionName}${part}`.replace(/[\\/:*?"<>|]/g, "-")
+    choosingBackupFile = true
+    try {
+      const destinationPath = await askSqlPath(`${name}.sql`)
+      if (destinationPath === null || !backup) return
+      const controller = new AbortController()
+      backup.controller = controller
+      setBackupStatus({ kind: "running", progress: null })
+      try {
+        const { warnings } = await connection.driverConnection.backup(
+          { destinationPath, contents, scope },
+          {
+            onProgress: (progress) => setBackupStatus({ kind: "running", progress }),
+            signal: controller.signal,
+          },
+        )
+        setBackupStatus({ kind: "done", path: destinationPath, warnings })
+      } catch (error) {
+        setBackupStatus(
+          controller.signal.aborted
+            ? { kind: "ready" }
+            : { kind: "failed", message: toDriverError(error).message },
+        )
+      }
+    } catch (error) {
+      // The save dialog or the question could not be shown.
+      setBackupStatus({ kind: "failed", message: toDriverError(error).message })
+    } finally {
+      choosingBackupFile = false
+    }
+  }
+
   async function saveTab(tab: TabRecord, saveAs: boolean): Promise<boolean> {
     if (tab.saving) return false
     tab.saving = true
@@ -589,18 +696,8 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (destinationPath === null) {
         const suggestedName = tab.filePath ? fileNameFromPath(tab.filePath) : `${tab.title}.sql`
         const initialDirectory = tab.filePath ? dirname(tab.filePath) : undefined
-        const chosen = await options.selectSavePath(suggestedName, initialDirectory)
-        if (chosen === null) return false
-        destinationPath = ensureSqlExtension(chosen)
-        if (destinationPath !== chosen && pathExists(destinationPath)) {
-          const buttons = ["Replace", "Cancel"]
-          const clicked = await options.ask({
-            message: `${fileNameFromPath(destinationPath)} already exists`,
-            detail: "Replacing it overwrites the existing file.",
-            buttons,
-          })
-          if (buttons[clicked] !== "Replace") return false
-        }
+        destinationPath = await askSqlPath(suggestedName, initialDirectory)
+        if (destinationPath === null) return false
       }
       const text = tab.highlighter.document.text
       writeQueryFile(destinationPath, text)
@@ -690,6 +787,18 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (!answer) return false
       if (answer === "save" && !(await saveTab(tab, false))) return false
     }
+    if (backup?.view.status.kind === "running") {
+      const buttons = ["Stop backup", "Cancel"]
+      const clicked = await options
+        .ask({
+          message: "A backup is running",
+          detail: "Quitting stops it, and its file is not written.",
+          buttons,
+        })
+        .catch(() => 1)
+      if (buttons[clicked] !== "Stop backup") return false
+      backup.controller.abort()
+    }
     for (const [resolution, tab] of resolutions) {
       try {
         await tab.connection.sessions[resolution](tab.id)
@@ -704,7 +813,8 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       }
     }
     // The app would not end before a database that runs inside it has finished its statement.
-    await Promise.race([Promise.all(tabs.map(cancelStatement)), Bun.sleep(QUIT_CANCEL_WAIT_MS)])
+    const stopped = Promise.all([backupRun, ...tabs.map(cancelStatement)])
+    await Promise.race([stopped, Bun.sleep(QUIT_CANCEL_WAIT_MS)])
     return true
   }
 
@@ -811,6 +921,18 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       record.publish()
     },
     exportResult: (tab, result, format) => exportResult(tab as TabRecord, result, format),
+    backup: backupView,
+    openBackup,
+    startBackup(contents) {
+      if (choosingBackupFile || backup?.view.status.kind === "running") return Promise.resolve()
+      return (backupRun = startBackup(contents))
+    },
+    cancelBackup: () => backup?.controller.abort(),
+    closeBackup() {
+      if (backup?.view.status.kind === "running") return
+      backup = null
+      setBackupView(null)
+    },
     async saveQuery(saveOptions) {
       if (!active) {
         setNotice("Connect to a database first")

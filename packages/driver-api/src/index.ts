@@ -66,6 +66,19 @@ export {
 } from "./export.ts"
 
 export {
+  replaceFile,
+  throwIfCancelled,
+  writeBackupFile,
+  type BackupContents,
+  type BackupControl,
+  type BackupOptions,
+  type BackupProgress,
+  type BackupResult,
+  type BackupWriter,
+} from "./backup.ts"
+export { writeSqliteBackup } from "./backup-sqlite.ts"
+
+export {
   allocateFreePort,
   buildSshArgs,
   classifySshStderr,

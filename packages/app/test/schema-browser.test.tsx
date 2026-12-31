@@ -141,17 +141,26 @@ describe("Schema browser (#21)", () => {
 
     const onSelectTop100 = vi.fn()
     const onCopyName = vi.fn()
+    const onBackUp = vi.fn()
     const items = getSchemaContextMenuItems(
       { kind: "object", schema: "main", name: "users", objectKind: "table" },
-      { onSelectTop100, onCopyName },
+      { onSelectTop100, onCopyName, onBackUp },
     )
-    expect(items.map((i) => i.label)).toEqual(["Select top 100", "Copy name"])
+    expect(items.map((i) => i.label)).toEqual(["Select top 100", "Copy name", "Back up to SQL…"])
 
     items[0]?.run()
     expect(onSelectTop100).toHaveBeenCalledWith('SELECT * FROM "main"."users" LIMIT 100;')
 
     items[1]?.run()
     expect(onCopyName).toHaveBeenCalledWith("main.users")
+
+    items[2]?.run()
+    expect(onBackUp).toHaveBeenCalledWith({ schema: "main", table: "users" })
+
+    getSchemaContextMenuItems({ kind: "schema", schema: "main" }, { onBackUp })
+      .find((item) => item.id === "schema.backUp")!
+      .run()
+    expect(onBackUp).toHaveBeenLastCalledWith({ schema: "main" })
   })
 
   test("renders SchemaBrowser tree nodes and refresh button in Solo", async () => {

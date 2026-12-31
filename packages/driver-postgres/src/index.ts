@@ -20,6 +20,7 @@ import {
   type Session,
   type TransactionState,
 } from "@rowhound/driver-api"
+import { writePostgresBackup } from "./backup.ts"
 
 function quotePostgresIdentifier(name: string): string {
   return `"${name.replaceAll('"', '""')}"`
@@ -758,6 +759,13 @@ function withoutStatements(session: Session): Session {
         "The server refused read-only mode, as PgBouncer does, so Rowhound does not run statements on this connection. Connect directly to PostgreSQL, or turn off read-only for this connection.",
       )
     },
+    async backup() {
+      // pg_dump changes settings of its connection, which would reach the pooler's other clients.
+      throw createDriverError(
+        "other",
+        "This connection goes through a pooler such as PgBouncer, which pg_dump does not work with. Connect directly to PostgreSQL to back it up.",
+      )
+    },
     extras: { reservedKeywords: session.extras!.reservedKeywords! },
   }
 }
@@ -819,6 +827,13 @@ export const postgresDriver: Driver = {
         }
       },
     })
-    return readOnlyRefused ? withoutStatements(session) : session
+    if (readOnlyRefused) return withoutStatements(session)
+    return {
+      ...session,
+      async backup(options, control) {
+        const [row] = await reserved`SELECT current_setting('server_version_num')::int / 10000 AS major`
+        return writePostgresBackup({ config, secrets, serverMajor: Number(row!.major) }, options, control)
+      },
+    }
   },
 }

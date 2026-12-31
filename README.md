@@ -113,6 +113,21 @@ your SSH config, keys, agent and jump hosts work as they do in a terminal. What
 appears in a Rowhound dialog. If you accept a new server, its key is saved in
 your `known_hosts` file. A server whose key has changed is always refused.
 
+## Back up to SQL
+
+**File → Back Up to SQL…** writes the connected database to one `.sql` file: its
+structure, its rows, or both. To back up one schema or table, right-click it in
+the sidebar. If something cannot be in the file, Rowhound says so when it
+finishes.
+
+- **PostgreSQL** backups are written by `pg_dump`, which has to be installed on
+  your computer and be at least as new as the server.
+- **Zova:** to restore, run the file in an empty SQLite file whose name ends in
+  `.zova`.
+
+Rowhound has no import yet. Restore a file with the database's own program, such
+as `psql`, `sqlite3` or `duckdb`.
+
 ## DuckDB
 
 Rowhound does not include DuckDB's library, which is over 60 MB. To open DuckDB
@@ -146,7 +161,10 @@ Then connect again; Rowhound does not need a restart.
 - **Completion does not read PostgreSQL's `search_path`.** Names without a
   schema are completed from `public`. It suggests common built-in functions, but
   not the functions defined in your database.
-
+- **Some content cannot be backed up.** A DuckDB table with values that DuckDB
+  does not read back from text, such as `VARIANT`, stops the backup with an
+  error. Of SQLite's virtual tables, only full-text and R-tree tables keep their
+  content. PostgreSQL cannot be backed up through PgBouncer; connect directly.
 - **A DuckDB file is open in one program at a time.** While Rowhound can write
   to a file, other programs cannot open it, and the other way round. Two
   Rowhound connections to one file must both be read-only or both not.

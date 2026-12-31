@@ -490,6 +490,7 @@ export function SchemaPane(props: PaneProps) {
             controller={connection.schema}
             quoteIdentifier={connection.driver.dialect.quoteIdentifier}
             onSelectTop100={(sql) => void props.workspace.openQuery(sql)}
+            onBackUp={(scope) => props.workspace.openBackup(scope)}
             theme={props.theme}
           />
         )}

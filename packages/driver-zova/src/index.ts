@@ -2,6 +2,7 @@ import { existsSync } from "node:fs"
 import {
   createDriverError,
   encodeValue,
+  writeSqliteBackup,
   type CellValue,
   type Column,
   type DbObject,
@@ -536,11 +537,13 @@ export const zovaDriver: Driver = {
 
     const introspect = createZovaIntrospector(db, showInternalTables)
 
+    const execute = (sql: string, params?: unknown[]): QueryHandle =>
+      createZovaQueryHandle(db, onStart, onStatementSucceeded, sql, params)
+
     return {
       introspect,
-      execute(sql: string, params?: unknown[]): QueryHandle {
-        return createZovaQueryHandle(db, onStart, onStatementSucceeded, sql, params)
-      },
+      execute,
+      backup: (options, control) => writeSqliteBackup(execute, options, control),
       async transaction(): Promise<TransactionState> {
         return inTransaction ? "open" : "idle"
       },

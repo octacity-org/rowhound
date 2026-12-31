@@ -3,6 +3,7 @@ import { existsSync, writeFileSync } from "node:fs"
 import {
   createDriverError,
   encodeValue,
+  writeSqliteBackup,
   type Column,
   type DbObject,
   type Dialect,
@@ -401,12 +402,13 @@ export const sqliteDriver: Driver = {
       closeUnfinished = close
     }
     const introspect = createSqliteIntrospector(db)
+    const execute = (sql: string, params?: unknown[]): QueryHandle =>
+      createSqliteQueryHandle(db, onStart, sql, params)
 
     return {
       introspect,
-      execute(sql: string, params?: unknown[]): QueryHandle {
-        return createSqliteQueryHandle(db, onStart, sql, params)
-      },
+      execute,
+      backup: (options, control) => writeSqliteBackup(execute, options, control),
       async transaction(): Promise<TransactionState> {
         return db.inTransaction ? "open" : "idle"
       },

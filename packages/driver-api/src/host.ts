@@ -1,3 +1,9 @@
+import {
+  throwIfCancelled,
+  type BackupOptions,
+  type BackupProgress,
+  type BackupResult,
+} from "./backup.ts"
 import type { ExportOptions, ExportResult } from "./export.ts"
 import type {
   WorkerLike,
@@ -55,6 +61,7 @@ interface PendingRequest {
   resolve: (result: WorkerResult) => void
   reject: (error: DriverError) => void
   onProgress?: (rowsWritten: number) => void
+  onBackupProgress?: (progress: BackupProgress) => void
 }
 
 export class DriverSession {
@@ -128,6 +135,8 @@ export class DriverSession {
       if ("event" in response) {
         if (response.event === "export-progress") {
           entry.onProgress?.(response.rowsWritten)
+        } else {
+          entry.onBackupProgress?.(response.progress)
         }
         return
       }
@@ -211,7 +220,7 @@ export class DriverSession {
             batchSize: options.batchSize,
             fetched: options.fetched,
           },
-          options.onProgress,
+          { onProgress: options.onProgress },
         ).finally(() => this.exporting.delete(queryId))) as Extract<WorkerResult, { type: "export" }>
         return {
           rowsWritten: res.rowsWritten,
@@ -239,6 +248,22 @@ export class DriverSession {
       { type: "extra" }
     >
     return result.value
+  }
+
+  async backup(
+    options: BackupOptions,
+    onProgress?: (progress: BackupProgress) => void,
+  ): Promise<BackupResult> {
+    const result = (await this.send({ type: "backup", options }, { onBackupProgress: onProgress })) as Extract<
+      WorkerResult,
+      { type: "backup" }
+    >
+    return result.backup
+  }
+
+  /** Makes a running backup reject once it has removed its unfinished file. */
+  async cancelBackup(): Promise<void> {
+    await this.send({ type: "cancel-backup" })
   }
 
   async close(): Promise<void> {
@@ -306,7 +331,7 @@ export class DriverSession {
 
   private send(
     payload: WorkerRequestPayload,
-    onProgress?: (rowsWritten: number) => void,
+    listeners: Pick<PendingRequest, "onProgress" | "onBackupProgress"> = {},
   ): Promise<WorkerResult> {
     if (this.closed || this.lost || !this.worker) {
       return Promise.reject(createDriverError("connection-lost", "Session is not connected"))
@@ -314,7 +339,7 @@ export class DriverSession {
     const id = this.nextRequestId++
     const message: WorkerRequest = { ...payload, id }
     return new Promise<WorkerResult>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, onProgress })
+      this.pending.set(id, { resolve, reject, ...listeners })
       this.worker!.postMessage(message)
     })
   }
@@ -322,6 +347,8 @@ export class DriverSession {
 
 export class DriverConnection {
   private readonly sessions = new Set<DriverSession>()
+  /** The running backups, each with how to cancel it. */
+  private readonly backups = new Map<Promise<BackupResult>, () => void>()
   private pendingSessionOpens = 0
   private metadataSession: DriverSession | null = null
   private metadataConnecting: Promise<DriverSession> | null = null
@@ -478,9 +505,66 @@ export class DriverConnection {
     }
   }
 
+  /** Writes a backup on a read-only session of its own, so other sessions go on meanwhile. */
+  async backup(
+    options: BackupOptions,
+    control: { onProgress?: (progress: BackupProgress) => void; signal?: AbortSignal } = {},
+  ): Promise<BackupResult> {
+    if (this.closed) {
+      throw createDriverError("connection-lost", "Connection is closed")
+    }
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    if (control.signal?.aborted) cancel()
+    control.signal?.addEventListener("abort", cancel)
+    const running = this.runBackup(options, control.onProgress, controller.signal)
+    this.backups.set(running, cancel)
+    try {
+      return await running
+    } finally {
+      this.backups.delete(running)
+      control.signal?.removeEventListener("abort", cancel)
+    }
+  }
+
+  private async runBackup(
+    options: BackupOptions,
+    onProgress: ((progress: BackupProgress) => void) | undefined,
+    signal: AbortSignal,
+  ): Promise<BackupResult> {
+    const session = new DriverSession({
+      createWorker: this.options.createWorker,
+      resolveConfig: () => this.resolveSessionConfig(),
+      secrets: this.options.secrets,
+      readOnly: true,
+      onClose: () => undefined,
+    })
+    let connected = false
+    const cancel = () => {
+      // Until it is connected, the session has no file to remove.
+      void (connected ? session.cancelBackup() : session.close()).catch(() => undefined)
+    }
+    signal.addEventListener("abort", cancel)
+    try {
+      throwIfCancelled(signal)
+      await session.connect()
+      throwIfCancelled(signal)
+      connected = true
+      return await session.backup(options, onProgress)
+    } catch (error) {
+      // A session that closes while it connects reports that instead.
+      throwIfCancelled(signal)
+      throw error
+    } finally {
+      await session.close()
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    for (const cancel of this.backups.values()) cancel()
+    await Promise.allSettled(this.backups.keys())
     const toClose: DriverSession[] = [...this.sessions]
     if (this.metadataSession) {
       toClose.push(this.metadataSession)

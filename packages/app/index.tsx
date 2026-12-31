@@ -32,6 +32,7 @@ import {
 import { AppShell } from "./src/shell/AppShell"
 import { connectionHex, getShellTheme, mixColours } from "./src/shell/theme"
 import { Welcome } from "./src/shell/Welcome"
+import { BackupDialog } from "./src/workspace/BackupDialog"
 import { HistoryDialog } from "./src/workspace/HistoryDialog"
 import { canExplain, createWorkspace } from "./src/workspace/workspace"
 import {
@@ -133,6 +134,7 @@ function RowhoundApp() {
         onNewDatabaseFile: () => connectionActions?.newDatabaseFile(),
         onOpenDatabaseFile: () => connectionActions?.openDatabaseFiles(),
         onImportConnections: () => connectionActions?.importConnections(),
+        onBackUp: () => workspace.openBackup(),
         onOpenSettings: () => setSettingsOpen(true),
         onOpenHistory: () => setHistoryOpen(true),
         onNewQueryTab: () => void workspace.newTab(),
@@ -147,6 +149,7 @@ function RowhoundApp() {
       }}
       availability={{
         canSaveQuery: () => workspace.activeTab() !== null,
+        canBackUp: () => workspace.activeTab() !== null,
         canRunQuery: () => workspace.activeTab()?.view().running === false,
         canExplainQuery: () => {
           const tab = workspace.activeTab()
@@ -213,6 +216,13 @@ function RowhoundApp() {
               void workspace.editQuery(entry.sql, saved)
             }}
             onClose={() => setHistoryOpen(false)}
+            theme={theme}
+          />
+          <BackupDialog
+            backup={workspace.backup()}
+            onStart={(contents) => void workspace.startBackup(contents)}
+            onCancel={workspace.cancelBackup}
+            onClose={workspace.closeBackup}
             theme={theme}
           />
           <SshPromptDialog prompts={sshPrompts} theme={theme} />

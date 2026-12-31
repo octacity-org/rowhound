@@ -67,6 +67,12 @@ All types live in `@rowhound/driver-api` (`packages/driver-api/src/types.ts`):
     `DriverConnection` terminates the Worker and reconnects automatically.
   - `transaction?()`: optional transaction state (`"idle" | "open" | "failed"`).
   - `extras?`: database-specific actions such as `"explain"`.
+  - `backup?(options, control)`: optional. Writes the database, or the part in
+    `options.scope`, to an SQL file. Use `writeBackupFile` or `replaceFile`, which
+    leave no unfinished file behind, report progress through
+    `control.onProgress`, and stop when `control.signal` aborts. Return a warning
+    for each thing that is not in the file. `DriverConnection` runs it in a
+    read-only session of its own.
   - `close()`: releases all statements and closes the connection cleanly.
 - **`QueryHandle`** streams results in batches:
   - `columns()` returns `Column[]` (`name`, `type`, optional `nullable`).
