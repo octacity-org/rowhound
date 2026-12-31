@@ -30,8 +30,31 @@ published only on
 [GitHub Releases](https://github.com/octacity-org/rowhound/releases). There is
 no release yet; until the first one, build from source.
 
-The packages are not signed by a registered developer, so macOS and Windows
-warn the first time you open the app.
+**macOS and Linux:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/octacity-org/rowhound/main/scripts/install.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/octacity-org/rowhound/main/scripts/install.ps1 | iex
+```
+
+The script downloads the latest release, checks its SHA-256 and installs it for
+you. Run it again to update. On macOS, Rowhound goes to Applications; on Linux,
+to `~/.local/bin` and your desktop's app menu; on Windows, to
+`%LOCALAPPDATA%\Programs\Rowhound` and the Start menu. On Linux, Rowhound needs
+glibc 2.35 or newer; `ldd --version` shows yours.
+
+The packages are not signed by a registered developer. macOS and Windows warn
+about that when you download one with a browser, but should not after the script.
+Windows 11 with Smart App Control turned on can block an unsigned app either way.
+
+### Install by hand
+
+Download the package from the releases page.
 
 **macOS.** Open the `.dmg` and drag Rowhound to Applications. macOS blocks the
 first start. Open System Settings, then Privacy & Security, and choose
@@ -47,12 +70,10 @@ install -Dm644 org.octacity.rowhound.desktop -t ~/.local/share/applications
 install -Dm644 org.octacity.rowhound.png -t ~/.local/share/icons/hicolor/512x512/apps
 ```
 
-`~/.local/bin` must be on your desktop session's `PATH`. Rowhound needs glibc
-2.35 or newer; `ldd --version` shows yours.
+`~/.local/bin` must be on your desktop session's `PATH`.
 
 **Windows.** Run the `.exe`; there is no installer. If Windows shows "Windows
-protected your PC", choose **More info**, then **Run anyway**. Windows 11 with
-Smart App Control turned on can block an unsigned app without that choice.
+protected your PC", choose **More info**, then **Run anyway**.
 
 ## Build from source
 
