@@ -12,6 +12,7 @@ import type { OpenConnection } from "../connections/open-connection"
 import { PlanView } from "./PlanView"
 import {
   canExplain,
+  fileNameFromPath,
   type QueryTab,
   type StatementOutcome,
   type StatementResult,
@@ -36,6 +37,13 @@ function paneStyle(shown: boolean): StyleDesc {
     minHeight: 0,
     overflow: "hidden",
   }
+}
+
+/** The tab's shown name: its file name once saved, with a dot when edited. */
+function tabLabel(tab: QueryTab): string {
+  const { filePath, dirty } = tab.view()
+  const name = filePath ? fileNameFromPath(filePath) : tab.title
+  return `${name}${dirty ? " •" : ""} · ${tab.connection.saved.name}`
 }
 
 /** What a tab shows about its session beyond being ready. */
@@ -256,7 +264,7 @@ export function EditorPane(props: PaneProps) {
                     color: isActive(tab) ? theme().text : theme().textMuted,
                   }}
                 >
-                  {`${tab.title} · ${tab.connection.saved.name}`}
+                  {tabLabel(tab)}
                 </Text>
                 <Show when={tabState(tab)}>
                   <Text

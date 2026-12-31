@@ -3,6 +3,8 @@ import type { ApplicationCommand } from "@solo/solid"
 export interface ShellCommandHandlers {
   onNewConnection?: () => void
   onNewQueryTab?: () => void
+  onSaveQuery?: () => void
+  onSaveQueryAs?: () => void
   onNewDatabaseFile?: () => void
   onOpenDatabaseFile?: () => void
   onImportConnections?: () => void
@@ -19,6 +21,7 @@ export interface ShellCommandHandlers {
 }
 
 export interface ShellCommandAvailability {
+  canSaveQuery?: () => boolean
   canRunQuery?: () => boolean
   canExplainQuery?: () => boolean
   canCancelQuery?: () => boolean
@@ -80,6 +83,22 @@ export function createAppCommands(
       shortcut: "cmd-t",
       menu: "File",
       run: () => (handlers.onNewQueryTab ?? noop)(),
+    },
+    {
+      id: "file.saveQuery",
+      label: "Save Query",
+      shortcut: "cmd-s",
+      menu: "File",
+      enabled: availability.canSaveQuery ?? false,
+      run: () => (handlers.onSaveQuery ?? noop)(),
+    },
+    {
+      id: "file.saveQueryAs",
+      label: "Save Query As…",
+      shortcut: "cmd-shift-s",
+      menu: "File",
+      enabled: availability.canSaveQuery ?? false,
+      run: () => (handlers.onSaveQueryAs ?? noop)(),
     },
     {
       id: "file.newDatabase",

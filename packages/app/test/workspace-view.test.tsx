@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { flush } from "solid-js"
 import { encodeValue, type Driver, type QueryHandle, type Row } from "@rowhound/driver-api"
 import type { DataGridProps } from "@solo/solid"
@@ -355,5 +358,44 @@ describe("workspace panes", () => {
     expect(text("result-tab-1")).toBe("1: DELETE FROM t")
     expect(text("result-command")).toMatch(/^Done, 4 rows affected · /)
     expect(text("result-error")).toBe("syntax error at BAD (line 2, column 1)")
+  })
+
+  test("updates the tab label with the saved file name and dirty indicator", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rowhound-save-view-"))
+    const target = join(dir, "users.sql")
+    const theme = () => getShellTheme("dark")
+    const ws = createWorkspace({
+      drivers: [driver],
+      loadSecrets: async () => ({}),
+      createWorker: (await createInProcessWorker()) as never,
+      resultLimits: () => DEFAULT_RESULT_LIMITS,
+      recordHistory: () => {},
+      selectSavePath: async () => target,
+      ask: async () => 0,
+    })
+    const local = mountApp(() => <EditorPane workspace={ws} theme={theme} />)
+    try {
+      await ws.connect(saved)
+      flush()
+      const label = () => subtreeText(local.renderer, findByTestId(local.renderer, "query-tab-tab-1")!)
+      expect(label()).toBe("Query 1 · Fake DB")
+
+      ws.activeTab()!.highlighter.edit([{ start: 0, end: 0, text: "SELECT 1;" }])
+      flush()
+      expect(label()).toBe("Query 1 • · Fake DB")
+
+      expect(await ws.saveQuery()).toBe(true)
+      flush()
+      expect(label()).toBe("users.sql · Fake DB")
+      expect(readFileSync(target, "utf8")).toBe("SELECT 1;")
+
+      ws.activeTab()!.highlighter.edit([{ start: 9, end: 9, text: " -- note" }])
+      flush()
+      expect(label()).toBe("users.sql • · Fake DB")
+    } finally {
+      await ws.closeAll()
+      local.unmount()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

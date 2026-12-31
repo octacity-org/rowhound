@@ -45,8 +45,12 @@ describe("App shell (#18)", () => {
   test("formats shortcuts for macOS vs Linux/Windows", () => {
     expect(formatShortcut("cmd-enter", "darwin")).toBe("⌘Enter")
     expect(formatShortcut("cmd-shift-enter", "darwin")).toBe("⌘⇧Enter")
+    expect(formatShortcut("cmd-s", "darwin")).toBe("⌘S")
+    expect(formatShortcut("cmd-shift-s", "darwin")).toBe("⌘⇧S")
     expect(formatShortcut("cmd-enter", "linux")).toBe("Ctrl+Enter")
     expect(formatShortcut("cmd-shift-enter", "win32")).toBe("Ctrl+Shift+Enter")
+    expect(formatShortcut("cmd-s", "win32")).toBe("Ctrl+S")
+    expect(formatShortcut("cmd-shift-s", "win32")).toBe("Ctrl+Shift+S")
     expect(formatShortcut("cmd-.", "win32")).toBe("Ctrl+.")
   })
 
@@ -121,6 +125,8 @@ describe("App shell (#18)", () => {
       expect(menuText).toContain("View")
 
       const labels = root.renderer.registeredCommands.map((c) => c.label)
+      expect(labels).toContain("Save Query")
+      expect(labels).toContain("Save Query As…")
       expect(labels).toContain("Run Statement")
       expect(labels).toContain("Run All Statements")
       expect(labels).toContain("Cancel Query")
@@ -131,13 +137,32 @@ describe("App shell (#18)", () => {
   })
 
   test("invokes command handlers and groups commands cleanly by menu", () => {
+    const onSaveQuery = vi.fn()
+    const onSaveQueryAs = vi.fn()
     const onRunStatement = vi.fn()
     const onToggleSidebar = vi.fn()
-    const handlers: ShellCommandHandlers = { onRunStatement, onToggleSidebar }
-    const commands = createAppCommands(handlers)
+    const handlers: ShellCommandHandlers = {
+      onSaveQuery,
+      onSaveQueryAs,
+      onRunStatement,
+      onToggleSidebar,
+    }
+    const commands = createAppCommands(handlers, { canSaveQuery: () => true })
     const groups = groupCommandsByMenu(commands)
 
     expect(groups.map((g) => g.menu)).toEqual(["File", "Query", "View"])
+
+    const saveCmd = commands.find((c) => c.id === "file.saveQuery")
+    expect(saveCmd?.shortcut).toBe("cmd-s")
+    expect(saveCmd?.menu).toBe("File")
+    saveCmd?.run()
+    expect(onSaveQuery).toHaveBeenCalledTimes(1)
+
+    const saveAsCmd = commands.find((c) => c.id === "file.saveQueryAs")
+    expect(saveAsCmd?.shortcut).toBe("cmd-shift-s")
+    expect(saveAsCmd?.menu).toBe("File")
+    saveAsCmd?.run()
+    expect(onSaveQueryAs).toHaveBeenCalledTimes(1)
 
     commands.find((c) => c.id === "query.runStatement")?.run()
     expect(onRunStatement).toHaveBeenCalledTimes(1)

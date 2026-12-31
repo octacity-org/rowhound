@@ -112,7 +112,8 @@ function RowhoundApp() {
     createSshTunnel: promptingSshTunnel(sshPrompts.ask),
     resultLimits: () => resultLimits(settings),
     recordHistory: (entry) => history().record(entry),
-    selectSavePath: (suggestedName) => selectSavePath({ suggestedName }),
+    selectSavePath: (suggestedName, initialDirectory) =>
+      selectSavePath({ suggestedName, ...(initialDirectory ? { initialDirectory } : {}) }),
     ask: (options) => showAlert({ ...options, level: "warning" }),
   })
   confirmQuit = workspace.confirmQuit
@@ -135,6 +136,8 @@ function RowhoundApp() {
         onOpenSettings: () => setSettingsOpen(true),
         onOpenHistory: () => setHistoryOpen(true),
         onNewQueryTab: () => void workspace.newTab(),
+        onSaveQuery: () => void workspace.saveQuery(),
+        onSaveQueryAs: () => void workspace.saveQuery({ saveAs: true }),
         onRunStatement: () => void workspace.runStatement(),
         onRunAllStatements: () => void workspace.runAll(),
         onExplainStatement: () => void workspace.explain(),
@@ -143,6 +146,7 @@ function RowhoundApp() {
         onRollbackTransaction: () => void workspace.rollback(),
       }}
       availability={{
+        canSaveQuery: () => workspace.activeTab() !== null,
         canRunQuery: () => workspace.activeTab()?.view().running === false,
         canExplainQuery: () => {
           const tab = workspace.activeTab()

@@ -1,3 +1,13 @@
+import {
+  chmodSync,
+  lstatSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
+import { dirname, extname, join } from "node:path"
 import { createSignal, type Accessor } from "solid-js"
 import {
   createDriverError,
@@ -38,6 +48,10 @@ export interface TabView {
   running: boolean
   /** Rows written by the export that is running. */
   exportedRows: number | null
+  /** Path of the `.sql` file associated with this tab, once saved. */
+  filePath: string | null
+  /** Whether the editor text differs from the last saved content (or empty for an unsaved tab). */
+  dirty: boolean
   session: TabSessionSnapshot
   /** The latest run, one result per statement. */
   results: readonly StatementResult[]
@@ -71,7 +85,7 @@ export interface WorkspaceOptions {
   /** Saves a statement that ran. It may throw; the query's result stands either way. */
   recordHistory: (entry: QueryHistoryInput) => void
   /** Asks where to save a file, and resolves to `null` when the user cancels. */
-  selectSavePath: (suggestedName: string) => Promise<string | null>
+  selectSavePath: (suggestedName: string, initialDirectory?: string) => Promise<string | null>
   /** Shows a question and resolves to the index of the clicked button. */
   ask: (options: AskOptions) => Promise<number>
 }
@@ -99,6 +113,11 @@ export interface Workspace {
   showResult(tab: QueryTab, result: StatementResult): void
   /** Asks for a file and writes all rows of the result to it, also those not loaded yet. */
   exportResult(tab: QueryTab, result: StatementResult, format: ExportFormat): Promise<void>
+  /**
+   * Saves the active tab's SQL to its associated `.sql` file, or asks where to
+   * save it first. With `saveAs`, always asks for a destination path.
+   */
+  saveQuery(options?: { saveAs?: boolean }): Promise<boolean>
   /** Runs the selection, or the statement at the caret. */
   runStatement(): Promise<void>
   runAll(): Promise<void>
@@ -123,7 +142,11 @@ export interface Workspace {
 /** A tab with the state its view signal publishes. */
 interface TabRecord extends QueryTab {
   running: boolean
+  saving: boolean
   exportedRows: number | null
+  filePath: string | null
+  savedText: string
+  dirty: boolean
   results: StatementResult[]
   activeResult: StatementResult | null
   /** The results that may still fetch. */
@@ -136,6 +159,44 @@ interface TabRecord extends QueryTab {
 
 const CONFIRM_TEXT_LIMIT = 500
 const QUIT_CANCEL_WAIT_MS = 2000
+
+/** Extracts the file name from either POSIX or Windows paths. */
+export function fileNameFromPath(filePath: string): string {
+  const parts = filePath.split(/[\\/]/)
+  return parts[parts.length - 1] || filePath
+}
+
+function ensureSqlExtension(filePath: string): string {
+  return extname(filePath) === "" ? `${filePath}.sql` : filePath
+}
+
+function pathExists(filePath: string): boolean {
+  try {
+    lstatSync(filePath)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    throw error
+  }
+}
+
+function writeQueryFile(filePath: string, text: string): void {
+  let targetPath = filePath
+  let mode: number | undefined
+  if (pathExists(filePath)) {
+    targetPath = realpathSync(filePath)
+    mode = statSync(targetPath).mode & 0o7777
+  }
+  const tmpPath = join(dirname(targetPath), `.rowhound-query.${crypto.randomUUID()}.tmp`)
+  try {
+    writeFileSync(tmpPath, text, mode !== undefined ? { encoding: "utf8", mode } : "utf8")
+    if (mode !== undefined) chmodSync(tmpPath, mode)
+    renameSync(tmpPath, targetPath)
+  } catch (error) {
+    rmSync(tmpPath, { force: true })
+    throw error
+  }
+}
 
 /** Whether `parsePostgresQueryPlan` can read the plans of this connection's database. */
 export function canExplain(connection: OpenConnection): boolean {
@@ -183,9 +244,25 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     const id = `tab-${++lastTabId}`
 
     let session = await connection.sessions.openTab(id, title)
+    const rawHighlighter = createHighlighter(connection.driver.dialect)
+    const highlighter: Highlighter = {
+      document: rawHighlighter.document,
+      edit(edits) {
+        const update = rawHighlighter.edit(edits)
+        const nextDirty = rawHighlighter.document.text !== tab.savedText
+        if (nextDirty !== tab.dirty) {
+          tab.dirty = nextDirty
+          tab.publish()
+        }
+        return update
+      },
+      setError: (error) => rawHighlighter.setError(error),
+    }
     const snapshot = (): TabView => ({
       running: tab.running,
       exportedRows: tab.exportedRows,
+      filePath: tab.filePath,
+      dirty: tab.dirty,
       session,
       results: [...tab.results],
       activeResult: tab.activeResult,
@@ -194,10 +271,14 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       id,
       title,
       connection,
-      highlighter: createHighlighter(connection.driver.dialect),
+      highlighter,
       editor: null,
       running: false,
+      saving: false,
       exportedRows: null,
+      filePath: null,
+      savedText: "",
+      dirty: false,
       results: [],
       activeResult: null,
       openRows: [],
@@ -500,6 +581,59 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     }
   }
 
+  async function saveTab(tab: TabRecord, saveAs: boolean): Promise<boolean> {
+    if (tab.saving) return false
+    tab.saving = true
+    try {
+      let destinationPath = saveAs ? null : tab.filePath
+      if (destinationPath === null) {
+        const suggestedName = tab.filePath ? fileNameFromPath(tab.filePath) : `${tab.title}.sql`
+        const initialDirectory = tab.filePath ? dirname(tab.filePath) : undefined
+        const chosen = await options.selectSavePath(suggestedName, initialDirectory)
+        if (chosen === null) return false
+        destinationPath = ensureSqlExtension(chosen)
+        if (destinationPath !== chosen && pathExists(destinationPath)) {
+          const buttons = ["Replace", "Cancel"]
+          const clicked = await options.ask({
+            message: `${fileNameFromPath(destinationPath)} already exists`,
+            detail: "Replacing it overwrites the existing file.",
+            buttons,
+          })
+          if (buttons[clicked] !== "Replace") return false
+        }
+      }
+      const text = tab.highlighter.document.text
+      writeQueryFile(destinationPath, text)
+      tab.filePath = destinationPath
+      tab.savedText = text
+      tab.dirty = tab.highlighter.document.text !== tab.savedText
+      setNotice(`Saved to ${destinationPath}`)
+      tab.publish()
+      return true
+    } catch (error) {
+      setNotice(`Save failed: ${toDriverError(error).message}`)
+      return false
+    } finally {
+      tab.saving = false
+    }
+  }
+
+  /** Asks what to do with unsaved changes to a saved `.sql` file. */
+  async function askUnsavedChanges(
+    tab: TabRecord,
+    detail: string,
+  ): Promise<"save" | "discard" | null> {
+    const name = tab.filePath ? fileNameFromPath(tab.filePath) : tab.title
+    const buttons = ["Save", "Don't save", "Cancel"]
+    const clicked = await options.ask({
+      message: `${name} has unsaved changes`,
+      detail,
+      buttons,
+    })
+    if (buttons[clicked] === "Save") return "save"
+    return buttons[clicked] === "Don't save" ? "discard" : null
+  }
+
   /** Asks how to end the tab's open transaction. Resolves to `null` when the user cancels. */
   async function askResolution(
     tab: TabRecord,
@@ -541,6 +675,21 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (!resolution) return false
       resolutions.push([resolution, tab])
     }
+    for (const tab of tabs) {
+      if (tab.saving) {
+        activate(tab)
+        setNotice(`${tab.title} is saving a file. Wait for it to finish before quitting.`)
+        return false
+      }
+      if (tab.filePath === null || !tab.dirty) continue
+      activate(tab)
+      const answer = await askUnsavedChanges(
+        tab,
+        "Quitting discards changes made since the last save.",
+      ).catch(() => null)
+      if (!answer) return false
+      if (answer === "save" && !(await saveTab(tab, false))) return false
+    }
     for (const [resolution, tab] of resolutions) {
       try {
         await tab.connection.sessions[resolution](tab.id)
@@ -575,12 +724,24 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       setNotice(`${tab.title} is running a query. Cancel it before closing the tab.`)
       return
     }
+    if (tab.saving) {
+      setNotice(`${tab.title} is saving a file. Wait for it to finish before closing the tab.`)
+      return
+    }
     const { connection } = tab
     let resolution: "commit" | "rollback" | undefined
     if (connection.sessions.checkClose(tab.id).needsConfirmation) {
       const answer = await askResolution(tab, "Closing the tab ends the transaction.")
       if (!answer) return
       resolution = answer
+    }
+    if (tab.filePath !== null && tab.dirty) {
+      const answer = await askUnsavedChanges(
+        tab,
+        "Closing the tab discards changes made since the last save.",
+      )
+      if (!answer) return
+      if (answer === "save" && !(await saveTab(tab, false))) return
     }
     try {
       await connection.sessions.closeTab(tab.id, resolution)
@@ -650,6 +811,13 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       record.publish()
     },
     exportResult: (tab, result, format) => exportResult(tab as TabRecord, result, format),
+    async saveQuery(saveOptions) {
+      if (!active) {
+        setNotice("Connect to a database first")
+        return false
+      }
+      return saveTab(active, saveOptions?.saveAs ?? false)
+    },
     runStatement: () => runActive(selected, "No statement at the caret"),
     async explain() {
       if (!active || !canExplain(active.connection)) return

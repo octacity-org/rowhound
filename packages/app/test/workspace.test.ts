@@ -1,6 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createDriverError, shareWorker, type WorkerLike } from "@rowhound/driver-api"
@@ -521,6 +533,230 @@ describe("transactions", () => {
     const [result] = await run("SELECT id FROM t")
     const outcome = result!.outcome()
     expect(outcome.kind === "rows" && outcome.rows.rows.length).toBe(1)
+  })
+})
+
+describe("saving queries (#61)", () => {
+  function setEditorText(text: string) {
+    const { document } = workspace.activeTab()!.highlighter
+    workspace.activeTab()!.highlighter.edit([{ start: 0, end: document.text.length, text }])
+  }
+
+  test("reports a notice when saving with no active tab", async () => {
+    expect(await workspace.saveQuery()).toBe(false)
+    expect(workspace.notice()).toBe("Connect to a database first")
+  })
+
+  test("saves to a .sql file, appends missing extension, and reuses the path on next save", async () => {
+    const calls: Array<{ suggestedName: string; initialDirectory?: string }> = []
+    let nextPath: string | null = join(dir, "out", "users")
+    const ws = createWorkspace({
+      drivers: [sqliteDriver],
+      loadSecrets: async () => ({}),
+      createWorker: () => new Worker(sqliteWorkerUrl) as unknown as WorkerLike,
+      resultLimits: () => resultLimits,
+      recordHistory: (entry) => recordHistory(entry),
+      selectSavePath: async (suggestedName, initialDirectory) => {
+        calls.push({ suggestedName, initialDirectory })
+        return nextPath
+      },
+      async ask(options) {
+        questions.push(options)
+        if (answer instanceof Error) throw answer
+        return options.buttons.indexOf(answer)
+      },
+    })
+    workspace = ws
+
+    await ws.connect(saved())
+    const tab = ws.activeTab()!
+    expect(tab.view().filePath).toBeNull()
+    expect(tab.view().dirty).toBe(false)
+
+    tab.highlighter.edit([{ start: 0, end: 0, text: "SELECT * FROM t;\n" }])
+    expect(tab.view().dirty).toBe(true)
+
+    // Cancel leaves state untouched and writes nothing.
+    nextPath = null
+    expect(await ws.saveQuery()).toBe(false)
+    expect(tab.view().filePath).toBeNull()
+    expect(tab.view().dirty).toBe(true)
+    expect(readdirSync(join(dir, "out"))).toEqual([])
+
+    // Missing extension gets ".sql".
+    const expectedPath = join(dir, "out", "users.sql")
+    nextPath = join(dir, "out", "users")
+    expect(await ws.saveQuery()).toBe(true)
+    expect(calls.at(-1)).toEqual({ suggestedName: "Query 1.sql", initialDirectory: undefined })
+    expect(tab.view().filePath).toBe(expectedPath)
+    expect(tab.view().dirty).toBe(false)
+    expect(readFileSync(expectedPath, "utf8")).toBe("SELECT * FROM t;\n")
+    expect(ws.notice()).toBe(`Saved to ${expectedPath}`)
+
+    // Editing marks dirty; reverting clears dirty.
+    tab.highlighter.edit([{ start: tab.highlighter.document.text.length, end: tab.highlighter.document.text.length, text: "SELECT 2;" }])
+    expect(tab.view().dirty).toBe(true)
+    tab.highlighter.edit([{ start: "SELECT * FROM t;\n".length, end: tab.highlighter.document.text.length, text: "" }])
+    expect(tab.view().dirty).toBe(false)
+
+    // Subsequent save overwrites in place without reopening the dialog.
+    const callsBefore = calls.length
+    tab.highlighter.edit([{ start: 0, end: tab.highlighter.document.text.length, text: "SELECT id FROM t;" }])
+    expect(await ws.saveQuery()).toBe(true)
+    expect(calls.length).toBe(callsBefore)
+    expect(readFileSync(expectedPath, "utf8")).toBe("SELECT id FROM t;")
+    expect(tab.view().dirty).toBe(false)
+
+    // Save As opens the dialog seeded with the current file name and folder, preserving explicit extension.
+    const otherPath = join(dir, "out", "report.pgsql")
+    nextPath = otherPath
+    expect(await ws.saveQuery({ saveAs: true })).toBe(true)
+    expect(calls.at(-1)).toEqual({ suggestedName: "users.sql", initialDirectory: join(dir, "out") })
+    expect(tab.view().filePath).toBe(otherPath)
+    expect(readFileSync(otherPath, "utf8")).toBe("SELECT id FROM t;")
+  })
+
+  test("preserves existing file path and dirty state when saving fails", async () => {
+    const validPath = join(dir, "out", "good.sql")
+    const missingDirPath = join(dir, "does-not-exist", "bad.sql")
+    let nextPath: string | null = validPath
+    workspace = createWorkspace({
+      drivers: [sqliteDriver],
+      loadSecrets: async () => ({}),
+      createWorker: () => new Worker(sqliteWorkerUrl) as unknown as WorkerLike,
+      resultLimits: () => resultLimits,
+      recordHistory: (entry) => recordHistory(entry),
+      selectSavePath: async () => nextPath,
+      async ask(options) {
+        questions.push(options)
+        return options.buttons.indexOf(answer)
+      },
+    })
+
+    await workspace.connect(saved())
+    setEditorText("SELECT 1;")
+    expect(await workspace.saveQuery()).toBe(true)
+
+    setEditorText("SELECT 2;")
+    nextPath = missingDirPath
+    expect(await workspace.saveQuery({ saveAs: true })).toBe(false)
+    expect(workspace.notice()).toContain("Save failed:")
+    expect(workspace.activeTab()!.view().filePath).toBe(validPath)
+    expect(workspace.activeTab()!.view().dirty).toBe(true)
+    expect(readFileSync(validPath, "utf8")).toBe("SELECT 1;")
+  })
+
+  test("prompts before closing or quitting a tab with unsaved changes to a saved file", async () => {
+    savePath = join(dir, "out", "work.sql")
+    await workspace.connect(saved())
+    const tab = workspace.activeTab()!
+
+    // Untouched scratch tab closes without prompting when dirty.
+    setEditorText("SELECT 1;")
+    await workspace.closeTab(tab)
+    expect(questions).toEqual([])
+    expect(workspace.tabs()).toEqual([])
+
+    // Saved file with edits prompts on close and quit.
+    await workspace.connect(saved())
+    const fileTab = workspace.activeTab()!
+    setEditorText("SELECT 1;")
+    expect(await workspace.saveQuery()).toBe(true)
+    setEditorText("SELECT 2;")
+
+    answer = "Cancel"
+    await workspace.closeTab(fileTab)
+    expect(workspace.tabs()).toHaveLength(1)
+    expect(questions.at(-1)!.buttons).toEqual(["Save", "Don't save", "Cancel"])
+    expect(readFileSync(savePath, "utf8")).toBe("SELECT 1;")
+
+    answer = "Cancel"
+    expect(await workspace.confirmQuit()).toBe(false)
+    expect(readFileSync(savePath, "utf8")).toBe("SELECT 1;")
+
+    answer = "Save"
+    await workspace.closeTab(fileTab)
+    expect(workspace.tabs()).toEqual([])
+    expect(readFileSync(savePath, "utf8")).toBe("SELECT 2;")
+
+    // Don't save discards edits and leaves the file as last saved.
+    await workspace.connect(saved())
+    setEditorText("SELECT 10;")
+    expect(await workspace.saveQuery()).toBe(true)
+    setEditorText("SELECT 20;")
+    answer = "Don't save"
+    await workspace.closeTab(workspace.activeTab()!)
+    expect(workspace.tabs()).toEqual([])
+    expect(readFileSync(savePath, "utf8")).toBe("SELECT 10;")
+  })
+
+  test("asks before replacing an existing file created by appending .sql", async () => {
+    const existing = join(dir, "out", "users.sql")
+    writeFileSync(existing, "PRECIOUS", "utf8")
+    savePath = join(dir, "out", "users")
+
+    await workspace.connect(saved())
+    const tab = workspace.activeTab()!
+    setEditorText("SELECT 1;")
+
+    answer = "Cancel"
+    expect(await workspace.saveQuery()).toBe(false)
+    expect(questions.at(-1)).toMatchObject({
+      message: "users.sql already exists",
+      buttons: ["Replace", "Cancel"],
+    })
+    expect(readFileSync(existing, "utf8")).toBe("PRECIOUS")
+    expect(tab.view().filePath).toBeNull()
+    expect(tab.view().dirty).toBe(true)
+
+    answer = "Replace"
+    expect(await workspace.saveQuery()).toBe(true)
+    expect(readFileSync(existing, "utf8")).toBe("SELECT 1;")
+    expect(tab.view().filePath).toBe(existing)
+    expect(tab.view().dirty).toBe(false)
+
+    // When the dialog itself returned the full .sql path, do not ask a second time.
+    questions = []
+    savePath = existing
+    setEditorText("SELECT 2;")
+    expect(await workspace.saveQuery({ saveAs: true })).toBe(true)
+    expect(questions).toEqual([])
+    expect(readFileSync(existing, "utf8")).toBe("SELECT 2;")
+  })
+
+  test("preserves a symbolic link and updates the file it points to", async () => {
+    const targetDir = join(dir, "real-dir")
+    mkdirSync(targetDir)
+    const realPath = join(targetDir, "real.sql")
+    const linkPath = join(dir, "out", "link.sql")
+    writeFileSync(realPath, "OLD", "utf8")
+    try {
+      symlinkSync(realPath, linkPath)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EPERM") return
+      throw error
+    }
+
+    savePath = linkPath
+    await workspace.connect(saved())
+    setEditorText("SELECT 'updated';")
+    expect(await workspace.saveQuery()).toBe(true)
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true)
+    expect(readFileSync(realPath, "utf8")).toBe("SELECT 'updated';")
+    expect(workspace.activeTab()!.view().filePath).toBe(linkPath)
+  })
+
+  test.skipIf(process.platform === "win32")("preserves permissions of an existing file", async () => {
+    const privatePath = join(dir, "out", "private.sql")
+    writeFileSync(privatePath, "OLD", "utf8")
+    chmodSync(privatePath, 0o600)
+
+    savePath = privatePath
+    await workspace.connect(saved())
+    setEditorText("SELECT 'secret';")
+    expect(await workspace.saveQuery()).toBe(true)
+    expect(readFileSync(privatePath, "utf8")).toBe("SELECT 'secret';")
+    expect(statSync(privatePath).mode & 0o777).toBe(0o600)
   })
 })
 
