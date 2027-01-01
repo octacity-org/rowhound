@@ -2,7 +2,6 @@ import { createSignal, Show, type Accessor } from "solid-js"
 import type { CellValue, ExportFormat } from "@rowhound/driver-api"
 import {
   Button,
-  createContextMenu,
   DataGrid,
   Dialog,
   measureText,
@@ -16,6 +15,7 @@ import {
   type StyleDesc,
 } from "@solo/solid"
 import { MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
+import { showMenu } from "../ui/context-menu"
 import { ONE_LINE } from "../ui/controls"
 import { Icon } from "../ui/Icon"
 import { columnWidths, displayCell, rowsAsCsv, viewCell } from "./cells"
@@ -82,34 +82,29 @@ export function ResultGrid(props: ResultGridProps) {
     const row = rows.rows[event.row]
     const cell = row?.[event.column]
     if (!cell) return
-    const actions: Record<string, () => string | null> = {
-      value: () => displayCell(cell) ?? "",
-      json: () => rows.rowAsJson(event.row),
-      csv: () => rowsAsCsv(rows.columns, rows.rows, grid?.getSelection() ?? []),
-    }
-    const menu = createContextMenu(
-      [
-        { id: "value", label: "Copy value" },
-        { id: "json", label: "Copy row as JSON" },
-        { id: "csv", label: "Copy selection as CSV" },
-      ],
-      (id) => {
-        const text = actions[id]?.()
-        if (text != null) writeClipboardText(text)
+    const copy = (id: string, label: string, text: () => string | null) => ({
+      id,
+      label,
+      run() {
+        const copied = text()
+        if (copied != null) writeClipboardText(copied)
       },
-    )
-    void menu
-      .show(event)
-      .catch((error) => console.error("Failed to open result context menu:", error))
-      .finally(() => menu.dispose())
+    })
+    showMenu(event, [
+      [
+        copy("value", "Copy value", () => displayCell(cell) ?? ""),
+        copy("json", "Copy row as JSON", () => rows.rowAsJson(event.row)),
+        copy("csv", "Copy selection as CSV", () =>
+          rowsAsCsv(rows.columns, rows.rows, grid?.getSelection() ?? []),
+        ),
+      ],
+    ])
   }
 
   function openExportMenu(event: EventPayload) {
-    const menu = createContextMenu(EXPORT_FORMATS, (id) => props.onExport(id as ExportFormat))
-    void menu
-      .show(event)
-      .catch((error) => console.error("Failed to open the export menu:", error))
-      .finally(() => menu.dispose())
+    showMenu(event, [
+      EXPORT_FORMATS.map(({ id, label }) => ({ id, label, run: () => props.onExport(id) })),
+    ])
   }
 
   const barButton = (): StyleDesc => ({

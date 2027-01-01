@@ -1,11 +1,19 @@
 import { For, Match, Show, Switch, type Accessor } from "solid-js"
-import { Button, Switch as Toggle, Text, View, type StyleDesc } from "@solo/solid"
+import {
+  Button,
+  Switch as Toggle,
+  Text,
+  View,
+  writeClipboardText,
+  type StyleDesc,
+} from "@solo/solid"
 import { SqlEditor } from "../editor/SqlEditor"
 import { ResultGrid } from "../results/ResultGrid"
 import { SchemaBrowser } from "../schema/SchemaBrowser"
 import { formatShortcut } from "../shell/commands"
 import { connectionHex, MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
 import { ActionButton, IconButton, LabelChip, Notice, ONE_LINE, SectionHeading } from "../ui/controls"
+import { onRightClick, type MenuAction } from "../ui/context-menu"
 import { Icon } from "../ui/Icon"
 import type { ExportFormat } from "@rowhound/driver-api"
 import type { OpenConnection } from "../connections/open-connection"
@@ -196,6 +204,59 @@ function TransactionControls({ workspace, theme }: PaneProps) {
   )
 }
 
+function queryMenu(workspace: Workspace, tab: QueryTab): MenuAction[][] {
+  const { running } = tab.view()
+  return [
+    [
+      { id: "query.run", label: "Run", disabled: running, run: () => void workspace.runStatement() },
+      { id: "query.runAll", label: "Run all", disabled: running, run: () => void workspace.runAll() },
+      ...(canExplain(tab.connection)
+        ? [
+            {
+              id: "query.explain",
+              label: "Explain",
+              disabled: running,
+              run: () => void workspace.explain(),
+            },
+          ]
+        : []),
+    ],
+  ]
+}
+
+function tabMenu(workspace: Workspace, tab: QueryTab): MenuAction[][] {
+  const { filePath, session } = tab.view()
+  /** The workspace saves and adds tabs for the active tab. */
+  const onTab = (run: () => unknown) => () => {
+    workspace.activate(tab)
+    void run()
+  }
+  return [
+    [
+      { id: "tab.new", label: "New query tab", run: onTab(() => workspace.newTab()) },
+      ...(session.state === "disconnected"
+        ? [{ id: "tab.reconnect", label: "Reconnect", run: () => void workspace.reconnect(tab) }]
+        : []),
+    ],
+    [
+      { id: "tab.save", label: "Save", run: onTab(() => workspace.saveQuery()) },
+      { id: "tab.saveAs", label: "Save as…", run: onTab(() => workspace.saveQuery({ saveAs: true })) },
+      ...(filePath
+        ? [{ id: "tab.copyPath", label: "Copy file path", run: () => writeClipboardText(filePath) }]
+        : []),
+    ],
+    [
+      { id: "tab.close", label: "Close tab", run: () => void workspace.closeTab(tab) },
+      {
+        id: "tab.closeOthers",
+        label: "Close other tabs",
+        disabled: workspace.tabs().length < 2,
+        run: () => void workspace.closeOtherTabs(tab),
+      },
+    ],
+  ]
+}
+
 export function EditorPane(props: PaneProps) {
   const { workspace, theme } = props
   const isActive = (tab: QueryTab) => workspace.activeTab() === tab
@@ -218,6 +279,8 @@ export function EditorPane(props: PaneProps) {
         <For each={workspace.tabs()}>
           {(tab) => (
             <View
+              testId={`tab-${tab.id}`}
+              onMouseDown={onRightClick(() => tabMenu(workspace, tab))}
               style={{
                 display: "flex",
                 flexDirection: "row",
@@ -306,7 +369,7 @@ export function EditorPane(props: PaneProps) {
       <For each={workspace.tabs()}>
         {(tab) => (
           <View style={paneStyle(isActive(tab))}>
-            <SqlEditor tab={tab} theme={theme} />
+            <SqlEditor tab={tab} menuActions={() => queryMenu(workspace, tab)} theme={theme} />
           </View>
         )}
       </For>
@@ -341,7 +404,18 @@ function Outcome(props: {
         </Text>
       </Match>
       <Match when={as("error")}>
-        <View style={{ padding: 14 }}>
+        <View
+          onMouseDown={onRightClick(() => [
+            [
+              {
+                id: "error.copy",
+                label: "Copy message",
+                run: () => writeClipboardText(as("error")?.message ?? ""),
+              },
+            ],
+          ])}
+          style={{ padding: 14 }}
+        >
           <Notice theme={props.theme} testId="result-error" text={as("error")?.message ?? ""} />
         </View>
       </Match>
@@ -403,6 +477,15 @@ export function ResultsPane(props: PaneProps) {
                   <Button
                     testId={`result-tab-${index() + 1}`}
                     onClick={() => workspace.showResult(tab, result)}
+                    onMouseDown={onRightClick(() => [
+                      [
+                        {
+                          id: "result.copySql",
+                          label: "Copy SQL",
+                          run: () => writeClipboardText(result.sql),
+                        },
+                      ],
+                    ])}
                     tabIndex={0}
                     style={{
                       height: 24,
@@ -467,13 +550,6 @@ export function SchemaPane(props: PaneProps) {
   }
   return (
     <>
-      <Show when={props.workspace.connectError()}>
-        <Notice
-          theme={props.theme}
-          testId="connect-error"
-          text={props.workspace.connectError()!}
-        />
-      </Show>
       <For
         each={connections()}
         fallback={
@@ -533,8 +609,7 @@ export function StatusLine(props: PaneProps) {
       if (transactionState === "open") parts.push("transaction open")
       if (transactionState === "failed") parts.push("transaction failed, roll it back")
     }
-    // The closed sidebar hides the schema pane, which also shows this error.
-    const notice = workspace.notice() ?? workspace.connectError()
+    const notice = workspace.notice()
     if (notice) parts.push(notice)
     return parts.join(" · ") || "Ready"
   }

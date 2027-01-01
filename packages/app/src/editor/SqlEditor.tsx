@@ -3,8 +3,10 @@ import type { CompletionContext, SyntaxErrorSpan } from "@rowhound/sql-syntax"
 import { Text, View, type EventPayload, type TextareaController } from "@solo/solid"
 import { MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
 import type { QueryTab } from "../workspace/workspace"
+import { showMenu, type MenuAction } from "../ui/context-menu"
 import { completionItems, loadNames } from "./completion"
 import { CompletionList } from "./CompletionList"
+import { editMenu } from "./edit-menu"
 import type { HighlightUpdate } from "./highlight"
 import { driverChecksSyntax, findDriverSyntaxError, findSyntaxError } from "./syntax-error"
 
@@ -22,6 +24,8 @@ interface CompletionRequest {
 
 export interface SqlEditorProps {
   tab: QueryTab
+  /** What the menu offers after the edit actions. */
+  menuActions?: () => MenuAction[][]
   theme: Accessor<ShellTheme>
 }
 
@@ -169,6 +173,12 @@ export function SqlEditor(props: SqlEditorProps) {
 
   return (
     <View
+      testId={`sql-editor-pane-${tab.id}`}
+      onMouseDown={(event) => {
+        if (event.button === 2 && tab.editor) {
+          showMenu(event, [editMenu(tab.editor), ...(props.menuActions?.() ?? [])])
+        }
+      }}
       style={{ display: "flex", flexDirection: "column", flexGrow: 1, height: 0, minHeight: 0 }}
     >
       <textarea

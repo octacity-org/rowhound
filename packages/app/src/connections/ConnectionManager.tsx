@@ -1,5 +1,15 @@
 import { createSignal, For, Show, type Accessor } from "solid-js"
-import { Button, Dialog, Select, selectFiles, Switch, Text, Tooltip, View } from "@solo/solid"
+import {
+  Button,
+  Dialog,
+  Select,
+  selectFiles,
+  Switch,
+  Text,
+  Tooltip,
+  View,
+  writeClipboardText,
+} from "@solo/solid"
 import type { Driver, SshTunnelFactory, WorkerLike } from "@rowhound/driver-api"
 import {
   findImportableConnections,
@@ -8,6 +18,8 @@ import {
 } from "../import-connections"
 import { CONNECTION_COLOURS, type ConnectionColour } from "../safeguards"
 import { connectionHex, soloTheme, type ShellTheme } from "../shell/theme"
+import { onRightClick, type MenuAction } from "../ui/context-menu"
+import { ErrorDialog } from "../ui/ErrorDialog"
 import {
   ActionButton,
   Field,
@@ -36,6 +48,7 @@ import {
 import { ImportDialog } from "./ImportDialog"
 import { createSshPrompts, promptingSshTunnel } from "./ssh-prompts"
 import { SshPromptDialog } from "./SshPromptDialog"
+import type { AskOptions } from "../workspace/workspace"
 import {
   SSH_SECRET_FIELDS,
   type ConnectionFolder,
@@ -61,6 +74,10 @@ export interface ConnectionManagerProps {
   connections: readonly SavedConnection[]
   onConnectionsChange: (connections: SavedConnection[]) => void
   onConnect?: (connection: SavedConnection) => void
+  /** What a connection's menu offers before this panel's own actions. */
+  menuActions?: (connection: SavedConnection) => MenuAction[][]
+  /** Shows a question and resolves to the index of the clicked button. */
+  ask?: (options: AskOptions) => Promise<number>
   /** Receives the actions that menu commands share with this panel's buttons. */
   onReady?: (actions: ConnectionManagerActions) => void
   /** Factory creating a Worker for the given driver id (used by Test through DriverConnection). */
@@ -400,6 +417,92 @@ export function ConnectionManager(props: ConnectionManagerProps) {
       setErrors([error instanceof Error ? error.message : String(error)])
     }
   }
+
+  async function handleDuplicate(conn: SavedConnection) {
+    setErrors([])
+    try {
+      const secretFields = props.drivers.find((d) => d.id === conn.driverId)?.secretFields ?? []
+      const stored = await props.store.loadSecrets(conn.id, [...secretFields, ...SSH_SECRET_FIELDS])
+      await props.store.saveConnection(
+        { ...conn, id: crypto.randomUUID(), name: `${conn.name} copy` },
+        stored,
+        secretFields,
+      )
+      props.onConnectionsChange(await props.store.load())
+    } catch (error) {
+      setErrors([error instanceof Error ? error.message : String(error)])
+    }
+  }
+
+  async function confirmDelete(message: string, detail: string, run: () => Promise<void>) {
+    setErrors([])
+    try {
+      if ((await props.ask?.({ message, detail, buttons: ["Delete", "Cancel"] })) === 0) await run()
+    } catch (error) {
+      setErrors([error instanceof Error ? error.message : String(error)])
+    }
+  }
+
+  function connectionMenu(conn: SavedConnection): MenuAction[][] {
+    const path = conn.config.path
+    return [
+      ...(props.menuActions?.(conn) ?? []),
+      [
+        { id: "connection.edit", label: "Edit…", run: () => void handleEditConnection(conn) },
+        { id: "connection.duplicate", label: "Duplicate", run: () => void handleDuplicate(conn) },
+        ...(path
+          ? [{ id: "connection.copyPath", label: "Copy file path", run: () => writeClipboardText(path) }]
+          : []),
+      ],
+      [
+        {
+          id: "connection.delete",
+          label: "Delete…",
+          run: () =>
+            void confirmDelete(
+              `Delete the connection ${conn.name}?`,
+              "Its saved passwords are deleted too. The database itself stays.",
+              () => handleDelete(conn.id),
+            ),
+        },
+      ],
+    ]
+  }
+
+  function editFolder(folder: ConnectionFolder) {
+    setErrors([])
+    setFolderDraft(folder)
+  }
+
+  const folderMenu = (folder: ConnectionFolder): MenuAction[][] => [
+    [{ id: "folder.edit", label: "Edit folder…", run: () => editFolder(folder) }],
+    [
+      {
+        id: "folder.delete",
+        label: "Delete folder…",
+        run: () =>
+          void confirmDelete(
+            `Delete the folder ${folder.name}?`,
+            "Its connections stay in the list.",
+            () => handleDeleteFolder(folder.id),
+          ),
+      },
+    ],
+  ]
+
+  const listMenu = (): MenuAction[][] => [
+    [
+      { id: "list.new", label: "New connection…", run: openNewConnection },
+      { id: "list.newFile", label: "New database file…", run: openNewDatabaseFile },
+      {
+        id: "list.openFile",
+        label: "Open a database file…",
+        run: () => void handleOpenDatabaseFiles(),
+      },
+      { id: "list.import", label: "Import PostgreSQL connections…", run: () => setImportOpen(true) },
+    ],
+    [{ id: "list.newFolder", label: "New folder…", run: openNewFolder }],
+  ]
 
   /** The connection's folder, unless that folder is gone. */
   const folderOf = (conn: SavedConnection) =>
@@ -937,6 +1040,7 @@ export function ConnectionManager(props: ConnectionManagerProps) {
   const connectionRow = (conn: SavedConnection) => (
     <View
       testId={`connection-item-${conn.id}`}
+      onMouseDown={onRightClick(() => connectionMenu(conn))}
       draggable
       dragData={conn.id}
       style={{
@@ -1035,6 +1139,8 @@ export function ConnectionManager(props: ConnectionManagerProps) {
       }}
     >
       <View
+        testId={`folder-heading-${folder.id}`}
+        onMouseDown={onRightClick(() => folderMenu(folder))}
         style={{
           display: "flex",
           flexDirection: "row",
@@ -1058,10 +1164,7 @@ export function ConnectionManager(props: ConnectionManagerProps) {
                 passDrops
                 icon="pencil"
                 label="Edit folder"
-                onClick={() => {
-                  setErrors([])
-                  setFolderDraft(folder)
-                }}
+                onClick={() => editFolder(folder)}
               />
             </>
           }
@@ -1119,7 +1222,7 @@ export function ConnectionManager(props: ConnectionManagerProps) {
       }}
     >
       <Show when={!props.compact}>
-        <SectionHeading theme={theme} title="Connections">
+        <SectionHeading theme={theme} title="Connections" onMouseDown={onRightClick(listMenu)}>
           <IconButton
             theme={theme}
             testId="new-folder-button"
@@ -1175,9 +1278,15 @@ export function ConnectionManager(props: ConnectionManagerProps) {
         </Text>
       </Show>
 
-      <Show when={errors().length > 0 && !formOpen() && !newFileOpen() && !folderDraft()}>
-        <Notice theme={theme} testId="connections-error" text={errors().join("; ")} />
-      </Show>
+      <ErrorDialog
+        error={
+          errors().length > 0 && !formOpen() && !newFileOpen() && !folderDraft()
+            ? { title: "The saved connections have a problem", message: errors().join("; ") }
+            : null
+        }
+        onClose={() => setErrors([])}
+        theme={theme}
+      />
 
       <Dialog
         testId="connection-dialog"

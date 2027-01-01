@@ -22,6 +22,7 @@ import { createSshPrompts, promptingSshTunnel } from "./src/connections/ssh-prom
 import { SshPromptDialog } from "./src/connections/SshPromptDialog"
 import { createConnectionStore, type SavedConnection } from "./src/connections/store"
 import { openQueryHistory, type QueryHistoryStore } from "./src/history"
+import { buildSelectTop100Sql } from "./src/schema/schema-tree"
 import { SettingsDialog } from "./src/settings/SettingsDialog"
 import {
   createSettingsStore,
@@ -37,7 +38,14 @@ import { DiagramPane } from "./src/diagram/DiagramPane"
 import { GenerateDialog } from "./src/workspace/GenerateDialog"
 import { SqlImportDialog } from "./src/workspace/SqlImportDialog"
 import { HistoryDialog } from "./src/workspace/HistoryDialog"
-import { canExplain, createWorkspace, hasZovaTools } from "./src/workspace/workspace"
+import { connectionMenu } from "./src/workspace/connection-menu"
+import {
+  canExplain,
+  createWorkspace,
+  hasZovaTools,
+  type AskOptions,
+} from "./src/workspace/workspace"
+import { ErrorDialog } from "./src/ui/ErrorDialog"
 import { ZovaPane } from "./src/zova/ZovaPane"
 import {
   EditorPane,
@@ -110,6 +118,7 @@ function RowhoundApp() {
   const [historyOpen, setHistoryOpen] = createSignal(false)
 
   const sshPrompts = createSshPrompts()
+  const ask = (options: AskOptions) => showAlert({ ...options, level: "warning" })
   const workspace = createWorkspace({
     drivers: DRIVERS,
     loadSecrets: store.loadSecrets,
@@ -121,7 +130,7 @@ function RowhoundApp() {
       selectSavePath({ suggestedName, ...(initialDirectory ? { initialDirectory } : {}) }),
     selectSqlFile: async () =>
       (await selectFiles({ multiple: false, prompt: "Import" }))?.[0] ?? null,
-    ask: (options) => showAlert({ ...options, level: "warning" }),
+    ask,
   })
   confirmQuit = workspace.confirmQuit
   const appearance = createSystemAppearance()
@@ -189,6 +198,8 @@ function RowhoundApp() {
           onConnectionsChange={setConnections}
           createWorkerForDriver={createWorkerForDriver}
           onConnect={(connection) => void workspace.connect(connection)}
+          menuActions={(connection) => connectionMenu(workspace, connection)}
+          ask={ask}
           onReady={(actions) => {
             connectionActions = actions
           }}
@@ -215,6 +226,11 @@ function RowhoundApp() {
             <DiagramPane
               diagram={workspace.diagram()!}
               onSchema={(schema) => void workspace.openDiagram(schema)}
+              onSelectTop100={(table) => {
+                const quote = workspace.activeTab()!.connection.driver.dialect.quoteIdentifier
+                const sql = buildSelectTop100Sql(workspace.diagram()!.schema, table, quote)
+                void workspace.openQuery(sql)
+              }}
               onClose={workspace.closeDiagram}
               theme={theme}
             />
@@ -282,6 +298,7 @@ function RowhoundApp() {
             theme={theme}
           />
           <SshPromptDialog prompts={sshPrompts} theme={theme} />
+          <ErrorDialog error={workspace.error()} onClose={workspace.dismissError} theme={theme} />
         </>
       }
     />

@@ -1,5 +1,13 @@
 import { Show, type Accessor } from "solid-js"
-import { Button, Text, Tooltip, View, type SoloSolidNode, type StyleDesc } from "@solo/solid"
+import {
+  Button,
+  Text,
+  Tooltip,
+  View,
+  type EventPayload,
+  type SoloSolidNode,
+  type StyleDesc,
+} from "@solo/solid"
 import { readableOn, soloTheme, type ShellTheme } from "../shell/theme"
 import { Icon, type IconName } from "./Icon"
 
@@ -147,9 +155,15 @@ export function LabelChip(props: { theme: Theme; label: string; colour: string |
 }
 
 /** A sidebar section's title with its actions. */
-export function SectionHeading(props: { theme: Theme; title: string; children?: SoloSolidNode }) {
+export function SectionHeading(props: {
+  theme: Theme
+  title: string
+  onMouseDown?: (event: EventPayload) => void
+  children?: SoloSolidNode
+}) {
   return (
     <View
+      onMouseDown={props.onMouseDown}
       style={{
         display: "flex",
         flexDirection: "row",

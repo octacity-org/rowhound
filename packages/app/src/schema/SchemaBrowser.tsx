@@ -1,13 +1,13 @@
 import { For, Show, type Accessor } from "solid-js"
 import {
   Button,
-  createContextMenu,
   Text,
   View,
   writeClipboardText,
   type EventPayload,
 } from "@solo/solid"
 import { MONO_FONT, type ShellTheme } from "../shell/theme"
+import { showMenu } from "../ui/context-menu"
 import { IconButton, Notice, ONE_LINE, SectionHeading } from "../ui/controls"
 import { Icon, type IconName } from "../ui/Icon"
 import {
@@ -157,22 +157,7 @@ export function SchemaBrowser(props: SchemaBrowserProps) {
       onDiagram: props.onDiagram,
       onGenerate: props.onGenerate,
     })
-    try {
-      const menu = createContextMenu(
-        items.map((item) => ({ id: item.id, label: item.label })),
-        (selectedId) => {
-          items.find((item) => item.id === selectedId)?.run()
-        },
-      )
-      void menu
-        .show(event)
-        .catch((error) => {
-          console.error("Failed to open schema context menu:", error)
-        })
-        .finally(() => menu.dispose())
-    } catch {
-      // Renderer without native context menu capability (e.g. minimal test mock)
-    }
+    showMenu(event, [items])
   }
 
   const state = () => props.controller.state()

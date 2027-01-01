@@ -113,6 +113,14 @@ your SSH config, keys, agent and jump hosts work as they do in a terminal. What
 appears in a Rowhound dialog. If you accept a new server, its key is saved in
 your `known_hosts` file. A server whose key has changed is always refused.
 
+## Right-click menus
+
+Right-click a saved connection to connect, disconnect, edit, duplicate or delete
+it. The same menu backs up its database, imports SQL into it, generates data and
+shows its ER diagram; Rowhound connects first if needed. Folders, query tabs, the
+SQL editor, results, the query history, diagrams and the Zova lists have menus
+too.
+
 ## Back up to SQL
 
 **File → Back Up to SQL…** writes the connected database to one `.sql` file: its

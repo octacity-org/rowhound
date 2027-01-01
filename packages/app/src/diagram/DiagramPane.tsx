@@ -1,6 +1,7 @@
 import { createMemo, createSignal, Show, type Accessor } from "solid-js"
-import { Select, Text, View, type EventPayload } from "@solo/solid"
+import { Select, Text, View, writeClipboardText, type EventPayload } from "@solo/solid"
 import { soloTheme, type ShellTheme } from "../shell/theme"
+import { showMenu, type MenuAction } from "../ui/context-menu"
 import { ActionButton, IconButton, Notice, ONE_LINE } from "../ui/controls"
 import type { DiagramView } from "../workspace/workspace"
 import {
@@ -24,6 +25,8 @@ export function DiagramCanvas(props: {
   model: DiagramModel
   /** What is in it, in a few words. */
   summary: string
+  /** What a table's menu offers besides copying its name. */
+  tableActions?: (table: string) => MenuAction[]
   theme: Accessor<ShellTheme>
 }) {
   const start = layOut(props.model)
@@ -43,15 +46,34 @@ export function DiagramCanvas(props: {
   const centre = (): Point => ({ x: size().width / 2, y: size().height / 2 })
   const zoomBy = (factor: number, at = centre()) => setMoved(zoomAt(view(), at, factor))
 
+  const fit = () => setMoved(null)
+  const arrange = () => {
+    setPositions(start)
+    fit()
+  }
+  const menu = (table: string | null): MenuAction[][] =>
+    table === null
+      ? [
+          [
+            { id: "diagram.fit", label: "Fit", run: fit },
+            { id: "diagram.arrange", label: "Arrange again", run: arrange },
+          ],
+        ]
+      : [
+          props.tableActions?.(table) ?? [],
+          [{ id: "diagram.copyName", label: "Copy name", run: () => writeClipboardText(table) }],
+        ]
+
   return (
     <View style={{ display: "flex", flexDirection: "column", flexGrow: 1, height: 0, minHeight: 0 }}>
       <View
         testId="diagram-canvas"
         pointerCapture
         onMouseDown={(event) => {
-          if (event.button !== 0) return
           const from = inPane(event)
           const table = tableAt(props.model, positions(), toDiagram(view(), from))
+          if (event.button === 2) showMenu(event, menu(table))
+          if (event.button !== 0) return
           setSelected(table)
           drag = { table, from, start: table ? positions()[table]! : from, view: view() }
           // The view stays while a table moves, even where the diagram would fit otherwise.
@@ -120,12 +142,9 @@ export function DiagramCanvas(props: {
           theme={props.theme}
           testId="diagram-arrange"
           label="Arrange again"
-          onClick={() => {
-            setPositions(start)
-            setMoved(null)
-          }}
+          onClick={arrange}
         />
-        <ActionButton theme={props.theme} testId="diagram-fit" label="Fit" onClick={() => setMoved(null)} />
+        <ActionButton theme={props.theme} testId="diagram-fit" label="Fit" onClick={fit} />
         <ActionButton theme={props.theme} testId="diagram-zoom-out" label="−" onClick={() => zoomBy(1 / ZOOM_STEP)} />
         <Text
           testId="diagram-zoom"
@@ -142,6 +161,7 @@ export function DiagramCanvas(props: {
 export interface DiagramPaneProps {
   diagram: DiagramView
   onSchema: (schema: string) => void
+  onSelectTop100: (table: string) => void
   onClose: () => void
   theme: Accessor<ShellTheme>
 }
@@ -214,6 +234,9 @@ export function DiagramPane(props: DiagramPaneProps) {
           <DiagramCanvas
             model={shown}
             summary={`${shown.tables.length} tables, ${shown.links.length} links`}
+            tableActions={(table) => [
+              { id: "diagram.top100", label: "Select top 100", run: () => props.onSelectTop100(table) },
+            ]}
             theme={props.theme}
           />
         )}

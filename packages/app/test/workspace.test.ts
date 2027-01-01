@@ -1,3 +1,4 @@
+import { connectionMenu } from "../src/workspace/connection-menu"
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import {
@@ -118,13 +119,57 @@ describe("connections", () => {
   test("reports why a connection failed and leaves nothing open", async () => {
     await workspace.connect(saved({ config: { path: join(dir, "missing", "x.sqlite") } }))
     expect(workspace.tabs()).toEqual([])
-    expect(workspace.connectError()).toContain("Test: ")
-    expect(workspace.connectError()).not.toContain("[object Object]")
+    expect(workspace.error()?.title).toBe("Could not connect to Test")
+    expect(workspace.error()?.message).not.toContain("[object Object]")
+    workspace.dismissError()
+    expect(workspace.error()).toBeNull()
   })
 
   test("reports a driver that is not available", async () => {
     await workspace.connect(saved({ driverId: "nope" }))
-    expect(workspace.connectError()).toBe('Test: No driver named "nope"')
+    expect(workspace.error()?.message).toBe('No driver named "nope"')
+  })
+
+  test("a connection's menu acts on that connection, connecting first if needed", async () => {
+    const other = saved({ id: "c2", name: "Other", readOnly: true })
+    const item = (connection: SavedConnection, id: string) =>
+      connectionMenu(workspace, connection).flat().find((action) => action.id === id)
+    await workspace.connect(saved())
+    expect(item(other, "connection.connect")).toBeDefined()
+    expect(item(other, "connection.disconnect")).toBeUndefined()
+    expect(item(other, "connection.import")?.disabled).toBe(true)
+    expect(item(other, "connection.zova")).toBeUndefined()
+
+    await workspace.withConnection(other, () => workspace.openBackup())
+    expect(workspace.backup()?.connectionName).toBe("Other")
+    workspace.closeBackup()
+    await workspace.withConnection(saved(), () => workspace.newTab())
+    expect(workspace.tabs().map((tab) => tab.connection.saved.id)).toEqual(["c1", "c2", "c1"])
+    expect(item(other, "connection.connect")).toBeUndefined()
+
+    await workspace.disconnect(saved())
+    expect(workspace.tabs().map((tab) => tab.connection.saved.id)).toEqual(["c2"])
+  })
+
+  test("a failed connection runs no menu action", async () => {
+    let ran = false
+    await workspace.withConnection(saved({ driverId: "nope" }), () => {
+      ran = true
+    })
+    expect(ran).toBe(false)
+  })
+
+  test("closes the other tabs, and stops at one that stays open", async () => {
+    await workspace.connect(saved())
+    await workspace.newTab()
+    await workspace.newTab()
+    await workspace.closeOtherTabs(workspace.tabs()[1]!)
+    expect(workspace.tabs().map((tab) => tab.title)).toEqual(["Query 2"])
+    await run("BEGIN")
+    await workspace.newTab()
+    answer = "Cancel"
+    await workspace.closeOtherTabs(workspace.tabs()[1]!)
+    expect(workspace.tabs().length).toBe(2)
   })
 
   test("closing the last tab closes the connection", async () => {
@@ -388,7 +433,7 @@ describe("export (#26)", () => {
     const [result] = await run("SELECT * FROM t")
     savePath = join(dir, "missing", "result")
     await workspace.exportResult(workspace.activeTab()!, result!, "csv")
-    expect(workspace.notice()).toContain("Export failed: ")
+    expect(workspace.error()?.title).toBe("Export failed")
     expect(workspace.activeTab()!.view().running).toBe(false)
   })
 })
@@ -453,7 +498,7 @@ describe("transactions", () => {
       ask: async () => 0,
     })
     await workspace.connect(saved({ ssh: { enabled: true, host: "bastion" } }))
-    expect(workspace.connectError()).toBeNull()
+    expect(workspace.error()).toBeNull()
     expect(workspace.notice()).toBe("Test: SSH connection cancelled")
   })
 
@@ -648,7 +693,7 @@ describe("saving queries (#61)", () => {
     setEditorText("SELECT 2;")
     nextPath = missingDirPath
     expect(await workspace.saveQuery({ saveAs: true })).toBe(false)
-    expect(workspace.notice()).toContain("Save failed:")
+    expect(workspace.error()?.title).toBe("Save failed")
     expect(workspace.activeTab()!.view().filePath).toBe(validPath)
     expect(workspace.activeTab()!.view().dirty).toBe(true)
     expect(readFileSync(validPath, "utf8")).toBe("SELECT 1;")

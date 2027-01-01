@@ -1,7 +1,8 @@
 import { createSignal, For, Show, type Accessor } from "solid-js"
-import { Button, Dialog, Select, Text, View } from "@solo/solid"
+import { Button, Dialog, Select, Text, View, writeClipboardText } from "@solo/solid"
 import { MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
 import { DiagramCanvas } from "../diagram/DiagramPane"
+import { onRightClick } from "../ui/context-menu"
 import { ActionButton, Field, IconButton, Notice, ONE_LINE, TextField } from "../ui/controls"
 import type { ToolAction, ToolField, ToolList, ToolPage, ToolRow } from "./page"
 import { ZOVA_SECTIONS, type ZovaToolsController, type ZovaView } from "./tools"
@@ -152,6 +153,15 @@ function ListRow(props: {
   return (
     <View
       testId={`zova-row-${props.row.id}`}
+      onMouseDown={onRightClick(() => [
+        props.row.open ? [{ id: "row.open", label: "Open", run: () => props.onOpen() }] : [],
+        props.actions.map((action) => ({
+          id: action.id,
+          label: action.label,
+          run: () => props.onAction(action),
+        })),
+        [{ id: "row.copy", label: "Copy name", run: () => writeClipboardText(first()) }],
+      ])}
       style={{
         display: "flex",
         flexDirection: "row",

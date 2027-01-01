@@ -43,6 +43,7 @@ import { parsePostgresQueryPlan, type QueryPlan } from "../query-plan"
 import { createResultSet, type ResultLimits, type ResultSet } from "../results/result-set"
 import { describeBusyLock, evaluateQuerySafeguards } from "../safeguards"
 import type { TabSessionSnapshot } from "../session-manager"
+import type { ShownError } from "../ui/ErrorDialog"
 
 export type StatementOutcome =
   | { kind: "running" }
@@ -163,12 +164,17 @@ export interface WorkspaceOptions {
 export interface Workspace {
   tabs: Accessor<readonly QueryTab[]>
   activeTab: Accessor<QueryTab | null>
-  /** Why the last attempt to connect failed. */
-  connectError: Accessor<string | null>
+  /** What failed last, until `dismissError`. */
+  error: Accessor<ShownError | null>
+  dismissError(): void
   /** A short message about the last action, for the status bar. */
   notice: Accessor<string | null>
   /** Shows a saved connection's open tab, or connects and opens one. */
   connect(saved: SavedConnection): Promise<void>
+  /** Shows the connection's tab, connecting if needed, then runs `action`. A failure runs nothing. */
+  withConnection(saved: SavedConnection, action: () => unknown): Promise<void>
+  /** Closes the connection's tabs, until one stays open. */
+  disconnect(saved: SavedConnection): Promise<void>
   activate(tab: QueryTab): void
   newTab(): Promise<void>
   /** Runs a generated query in the active tab if it is empty, otherwise in a new one. */
@@ -179,6 +185,8 @@ export interface Workspace {
    */
   editQuery(sql: string, saved?: SavedConnection): Promise<void>
   closeTab(tab: QueryTab): Promise<void>
+  /** Closes the tabs other than `tab`, until one stays open. */
+  closeOtherTabs(tab: QueryTab): Promise<void>
   reconnect(tab: QueryTab): Promise<void>
   showResult(tab: QueryTab, result: StatementResult): void
   /** Asks for a file and writes all rows of the result to it, also those not loaded yet. */
@@ -340,8 +348,14 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
 
   const [tabsView, setTabsView] = createSignal<readonly QueryTab[]>([])
   const [activeView, setActiveView] = createSignal<QueryTab | null>(null)
-  const [connectError, setConnectError] = createSignal<string | null>(null)
+  const [error, setError] = createSignal<ShownError | null>(null)
   const [notice, setNotice] = createSignal<string | null>(null)
+
+  /** Shows a failure in a dialog, in place of the last notice. */
+  function showError(title: string, cause: unknown) {
+    setNotice(null)
+    setError({ title, message: toDriverError(cause).message })
+  }
 
   let backup: { connection: OpenConnection; view: BackupView; controller: AbortController } | null = null
   let choosingBackupFile = false
@@ -457,7 +471,6 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     }
     if (connecting.has(saved.id)) return
     connecting.add(saved.id)
-    setConnectError(null)
     setNotice(`Connecting to ${saved.name}…`)
 
     let connection: OpenConnection | null = null
@@ -485,12 +498,17 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     } catch (error) {
       const { kind, message } = toDriverError(error)
       // Only the user cancels here, so that is no error to show.
-      setNotice(kind === "cancelled" ? `${saved.name}: ${message}` : null)
-      if (kind !== "cancelled") setConnectError(`${saved.name}: ${message}`)
+      if (kind === "cancelled") setNotice(`${saved.name}: ${message}`)
+      else showError(`Could not connect to ${saved.name}`, error)
       await connection?.driverConnection.close().catch(() => undefined)
     } finally {
       connecting.delete(saved.id)
     }
+  }
+
+  async function withConnection(saved: SavedConnection, action: () => unknown): Promise<void> {
+    await connect(saved)
+    if (active?.connection.saved.id === saved.id) await action()
   }
 
   async function newTab(): Promise<void> {
@@ -502,7 +520,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       await openTab(active.connection)
       setNotice(null)
     } catch (error) {
-      setNotice(toDriverError(error).message)
+      showError("Could not open a query tab", error)
     }
   }
 
@@ -724,9 +742,8 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       const count = `${rowsWritten.toLocaleString("en-US")} ${rowsWritten === 1 ? "row" : "rows"}`
       setNotice(`Exported ${count} to ${destinationPath}`)
     } catch (error) {
-      setNotice(
-        tab.cancelled ? "Export cancelled" : `Export failed: ${toDriverError(error).message}`,
-      )
+      if (tab.cancelled) setNotice("Export cancelled")
+      else showError("Export failed", error)
     } finally {
       tab.running = false
       tab.exportedRows = null
@@ -839,7 +856,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       }
       setImportView(sqlImport.view)
     } catch (error) {
-      setNotice(toDriverError(error).message)
+      showError("Could not choose a file", error)
     } finally {
       choosingImportFile = false
     }
@@ -1064,7 +1081,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       tab.publish()
       return true
     } catch (error) {
-      setNotice(`Save failed: ${toDriverError(error).message}`)
+      showError("Save failed", error)
       return false
     } finally {
       tab.saving = false
@@ -1200,7 +1217,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
         // The database rolls back what is still open when the app disconnects.
         if (resolution === "rollback") continue
         activate(tab)
-        setNotice(`Commit failed: ${toDriverError(error).message}`)
+        showError("Commit failed", error)
         return false
       } finally {
         tab.publish()
@@ -1226,7 +1243,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     try {
       await tab.handle?.cancel()
     } catch (error) {
-      setNotice(toDriverError(error).message)
+      showError("Could not cancel the query", error)
     }
   }
 
@@ -1257,7 +1274,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     try {
       await connection.sessions.closeTab(tab.id, resolution)
     } catch (error) {
-      setNotice(toDriverError(error).message)
+      showError(`Closing ${tab.title} failed`, error)
       if (connection.sessions.getTab(tab.id)) {
         // The commit failed, so the tab stays open.
         tab.publish()
@@ -1277,6 +1294,13 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     }
   }
 
+  async function closeTabs(closes: (tab: TabRecord) => boolean): Promise<void> {
+    for (const tab of tabs.filter(closes)) {
+      await closeTab(tab)
+      if (tabs.includes(tab)) return
+    }
+  }
+
   async function endTransaction(action: "commit" | "rollback"): Promise<void> {
     const tab = active
     if (!tab || tab.running) return
@@ -1284,7 +1308,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       await tab.connection.sessions[action](tab.id)
       setNotice(action === "commit" ? "Transaction committed" : "Transaction rolled back")
     } catch (error) {
-      setNotice(toDriverError(error).message)
+      showError(action === "commit" ? "Commit failed" : "Rollback failed", error)
     }
     tab.publish()
   }
@@ -1292,21 +1316,22 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   return {
     tabs: tabsView,
     activeTab: activeView,
-    connectError,
+    error,
+    dismissError: () => setError(null),
     notice,
     connect,
+    withConnection,
+    disconnect: (saved) => closeTabs((tab) => tab.connection.saved.id === saved.id),
     activate: (tab) => activate(tab as TabRecord),
     newTab,
     openQuery,
     async editQuery(sql, saved) {
-      if (saved) {
-        await connect(saved)
-        if (active?.connection.saved.id !== saved.id) return
-      }
-      if (active) await placeQuery(sql)
+      if (saved) await withConnection(saved, () => placeQuery(sql))
+      else if (active) await placeQuery(sql)
       else setNotice("Connect to a database first")
     },
     closeTab: (tab) => closeTab(tab as TabRecord),
+    closeOtherTabs: (tab) => closeTabs((other) => other !== tab),
     async reconnect(tab) {
       closeResults(tab as TabRecord)
       try {
@@ -1315,7 +1340,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
         await reconnecting
         setNotice(null)
       } catch (error) {
-        setNotice(toDriverError(error).message)
+        showError(`Could not reconnect to ${tab.connection.saved.name}`, error)
       }
       ;(tab as TabRecord).publish()
     },

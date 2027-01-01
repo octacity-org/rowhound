@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
-import { Button, Dialog, Text, View } from "@solo/solid"
+import { Button, Dialog, Text, View, writeClipboardText } from "@solo/solid"
 import type { QueryHistoryEntry } from "../history"
 import { MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
+import { onRightClick } from "../ui/context-menu"
 import { Notice, ONE_LINE, TextField } from "../ui/controls"
 
 export interface HistoryDialogProps {
@@ -64,6 +65,12 @@ function HistoryList(props: Omit<HistoryDialogProps, "open">) {
               testId={`history-entry-${entry.id}`}
               tabIndex={0}
               onClick={() => props.onOpen(entry)}
+              onMouseDown={onRightClick(() => [
+                [
+                  { id: "history.open", label: "Open in the editor", run: () => props.onOpen(entry) },
+                  { id: "history.copySql", label: "Copy SQL", run: () => writeClipboardText(entry.sql) },
+                ],
+              ])}
               style={{
                 flexDirection: "column",
                 alignItems: "stretch",
