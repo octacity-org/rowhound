@@ -4,6 +4,8 @@ import { keyValuePage } from "./key-value"
 import { graphsPage } from "./graphs"
 import { indexBuildsPage } from "./index-builds"
 import { objectsPage } from "./objects"
+import { preparedPage } from "./prepared"
+import { replicationPage } from "./replication"
 import { storesPage } from "./stores"
 import { trackingPage } from "./tracking"
 import { vectorsPage } from "./vectors"
@@ -16,6 +18,8 @@ export const ZOVA_SECTIONS = [
   { id: "graphs", label: "Graphs", page: graphsPage },
   { id: "tracking", label: "Change tracking", page: trackingPage },
   { id: "indexes", label: "Index builds", page: indexBuildsPage },
+  { id: "replication", label: "Replication", page: replicationPage },
+  { id: "prepared", label: "Prepared transactions", page: preparedPage },
 ] as const
 
 export type ZovaSection = (typeof ZOVA_SECTIONS)[number]["id"]

@@ -3,6 +3,10 @@ import { resolve } from "node:path"
 import { createDriverError, replaceFile } from "@rowhound/driver-api"
 import type {
   NativeIndexBuild,
+  NativePreparedMember,
+  NativeProducer,
+  NativeReplicationOptions,
+  NativeStandby,
   NativeTrackingStatus,
   NativeVectorValues,
   StoreRole,
@@ -274,6 +278,69 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
 
   function refuseDuplicate({ key }: { key: string[] }): never {
     return refuse(`The index cannot be unique: several rows have the value ${key.join(", ")}.`)
+  }
+
+  const isBusy = (error: unknown) => String(error).includes("ZOVA_BUSY")
+
+  /** A standby refuses what only the database that it follows can do. */
+  function isStandby(): boolean {
+    try {
+      db.preparedTransactions()
+      return false
+    } catch (error) {
+      if (String(error).includes("ZOVA_REPLICATION_STANDBY")) return true
+      throw error
+    }
+  }
+
+  let producer: { native: NativeProducer; end: Promise<void>; error: unknown } | null = null
+  /** The standby that `ship` brings up to date. */
+  let shipping: { standby: NativeStandby; name: string; historyId: string } | null = null
+
+  /** Gives `false` if a producer already runs somewhere. */
+  function openProducer(): boolean {
+    if (producer) return true
+    let opened: NativeProducer
+    try {
+      opened = native.NativeProducer.open(path)
+    } catch (error) {
+      if (isBusy(error) && db.replicationStatus().producerRunning) return false
+      throw error
+    }
+    const own = { native: opened, end: Promise.resolve(), error: null as unknown }
+    own.end = opened.run().catch((error) => {
+      own.error = error
+    })
+    producer = own
+    return true
+  }
+
+  function checkProducer() {
+    if (producer?.error) throw producer.error
+  }
+
+  async function stopReplicating() {
+    const standby = shipping?.standby
+    const running = producer
+    shipping = null
+    producer = null
+    standby?.close()
+    if (!running) return
+    running.native.stop()
+    await running.end
+    running.native.close()
+  }
+
+  function checkNewStandby(file: string) {
+    if (!file.endsWith(".zova")) refuse("The name of a standby file must end in .zova")
+    for (const end of ["", "-wal", "-shm", "-standby"]) checkNewFile(file + end)
+  }
+
+  function preparedId(id: string): Uint8Array {
+    if (!/^[0-9a-f]{32}$/i.test(id) || /^0+$/.test(id)) {
+      refuse("The id of a prepared transaction has 32 hexadecimal digits, not all of them 0.")
+    }
+    return toBytes(id)
   }
 
   const checkNewFile = (file: string) => {
@@ -648,6 +715,169 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
       }
     },
 
+    replication: () => ({ ...db.replicationStatus(), standby: isStandby() }),
+
+    /** No other session may be open. The same goes for `disableReplication` and `newHistory`. */
+    enableReplication(options: NativeReplicationOptions) {
+      mustWrite()
+      db.enableReplication(options)
+    },
+
+    disableReplication() {
+      mustWrite()
+      if (db.preparedTransactions().length > 0) {
+        refuse("There are prepared transactions. Commit or abort them first.")
+      }
+      db.disableReplication()
+    },
+
+    /** Every standby has to be created again after this. */
+    newHistory() {
+      mustWrite()
+      db.remintHistory()
+    },
+
+    setReplicationOptions(options: NativeReplicationOptions) {
+      mustWrite()
+      db.setReplicationOptions(options)
+    },
+
+    /** Writes a folder that `createStandby` can use on any computer. */
+    exportStandby({ folder, name }: { folder: string; name: string }) {
+      mustWrite()
+      checkNewFile(folder)
+      db.exportBootstrap(folder, name)
+    },
+
+    /** Makes a standby of this database, or of the one that `folder` was exported from. */
+    createStandby({ path: file, ...from }: { path: string } & ({ name: string } | { folder: string })) {
+      checkNewStandby(file)
+      if ("folder" in from) return native.NativeStandby.create(file, from.folder)
+      mustWrite()
+      const folder = `${file}-export`
+      checkNewFile(folder)
+      try {
+        db.exportBootstrap(folder, from.name)
+        native.NativeStandby.create(file, folder)
+      } finally {
+        rmSync(folder, { recursive: true, force: true })
+      }
+    },
+
+    forgetStandby({ name }: { name: string }) {
+      mustWrite()
+      db.forgetStandby(name)
+    },
+
+    /** Turns a standby into an ordinary database. If it is this one, the session ends. */
+    promoteStandby({ path: file }: { path: string }) {
+      if (!existsSync(file)) refuse(`There is no file at ${file}`)
+      if (resolve(file) === resolve(path)) db.close()
+      try {
+        native.NativeStandby.open(file).promote()
+      } catch (error) {
+        if (isBusy(error)) refuse("Another program or connection has the standby open. Close it first.")
+        if (String(error).includes("ZOVA_REPLICATION_NEEDS_BOOTSTRAP")) refuse("The file is not a standby.")
+        throw error
+      }
+    },
+
+    startProducer() {
+      mustWrite()
+      if (!openProducer()) refuse("The producer already runs, here or in another program.")
+    },
+
+    /** Fails if the producer that this session started has ended. */
+    checkProducer,
+
+    /** Opens a standby for `ship`, and runs the producer if nothing else does. */
+    async startShipping({ path: file, name }: { path: string; name: string }) {
+      mustWrite()
+      if (!existsSync(file)) refuse(`There is no file at ${file}`)
+      await stopReplicating()
+      let standby: NativeStandby
+      try {
+        standby = native.NativeStandby.open(file)
+      } catch (error) {
+        if (isBusy(error)) return refuse("Another program is updating the standby.")
+        if (String(error).includes("ZOVA_REPLICATION_NEEDS_BOOTSTRAP")) return refuse("The file is not a standby.")
+        throw error
+      }
+      const { historyId } = db.replicationStatus()
+      shipping = { standby, name, historyId }
+      if (standby.positions().received.historyId !== historyId) {
+        await stopReplicating()
+        refuse("The standby follows another history than this database has now. Create it again.")
+      }
+      openProducer()
+    },
+
+    /** Brings the standby closer to what is committed now, for about this long. */
+    ship({ milliseconds }: { milliseconds: number }) {
+      if (!shipping) return refuse("No standby is open.")
+      checkProducer()
+      const { standby, name, historyId } = shipping
+      const target = native.commitTokenPosition(db.commitToken()).k
+      const end = performance.now() + milliseconds
+      const start = standby.positions()
+      let received = start.received.k
+      // What an interrupted run had received.
+      if (start.applied.k < received) standby.apply()
+      while (received < target) {
+        try {
+          standby.receive(db.readEnvelope(historyId, received + 1))
+          received++
+          standby.apply(1)
+        } catch (error) {
+          if (!String(error).includes("ZOVA_REPLICATION_ENVELOPE_NOT_READY")) throw error
+          Bun.sleepSync(5)
+        }
+        if (performance.now() >= end) break
+      }
+      const now = standby.positions()
+      if (now.received.k > start.received.k || now.applied.k > start.applied.k) {
+        db.acknowledge(name, now.received, now.applied)
+      }
+      return { applied: now.applied.k, target }
+    },
+
+    stopReplicating,
+
+    /** The ids of the transactions that wait for a decision. */
+    preparedTransactions: () => db.preparedTransactions().map(({ xid }) => toHex(xid)),
+
+    /** Runs statements that take effect once the transaction is committed by its id, which this gives. */
+    prepareTransaction({ sql, id, readStores = false }: { sql: string; id?: string; readStores?: boolean }): string {
+      mustWrite()
+      const bytes = id === undefined ? crypto.getRandomValues(new Uint8Array(16)) : preparedId(id)
+      const stores = readStores ? listStores().map(({ role, name }): NativePreparedMember => ({ kind: role, name })) : []
+      db.beginPreparable([{ kind: "main" }], stores)
+      try {
+        db.exec(sql)
+        if (!db.inTransaction()) {
+          refuse("The statements ended the transaction, so nothing was prepared. Leave out COMMIT and ROLLBACK.")
+        }
+        db.prepareTransaction(bytes)
+      } catch (error) {
+        if (db.inTransaction()) db.exec("ROLLBACK")
+        throw error
+      }
+      return toHex(bytes)
+    },
+
+    preparedOutcome: ({ id }: { id: string }) => db.preparedOutcome(preparedId(id)),
+
+    /** Gives what was decided, which may be an earlier decision than this one. */
+    resolvePrepared({ id, decision }: { id: string; decision: "commit" | "abort" }) {
+      mustWrite()
+      return db.resolvePrepared(preparedId(id), decision).outcome
+    },
+
+    forgetPrepared({ id }: { id: string }) {
+      mustWrite()
+      db.forgetPrepared(preparedId(id))
+    },
+
     graphs({ store }: { store: StoreName }) {
       return inStore("graph", store, (db) =>
         db.listGraphs().map(({ name, nodeCount, edgeCount }) => ({
@@ -756,7 +986,10 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
   return {
     tools,
     /** Ends what goes on between calls. */
-    close: closeBuild,
+    async close() {
+      closeBuild()
+      await stopReplicating()
+    },
   }
 }
 

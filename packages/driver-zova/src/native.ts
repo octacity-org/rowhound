@@ -142,6 +142,59 @@ export interface NativeIndexBuildStatus {
   unique: boolean
 }
 
+/** What happens when more is kept for the standbys than the limits allow. */
+export type ReplicationPolicy = "invalidate" | "retain" | "backpressure"
+
+/** A limit that is left out is Zova's own. */
+export interface NativeReplicationOptions {
+  policy: ReplicationPolicy
+  copyLagLimitBytes?: number
+  retentionLimitBytes?: number
+}
+
+/** A point in the history of a replicated database. */
+export interface NativeReplicationPosition {
+  historyId: string
+  k: number
+}
+
+export interface NativeReplicationStatus {
+  enabled: boolean
+  historyId: string
+  lastK: number
+  /** What was committed and is not in the history yet. */
+  copyLagBytes: number
+  retainedBytes: number
+  producerRunning: boolean
+  invalidation?: { reason: string; lastValidK: number; timeMs: number } | null
+}
+
+/** Copies commits into the history. */
+export interface NativeProducer {
+  /** Runs on a thread of its own until `stop`. */
+  run(): Promise<void>
+  stop(): void
+  close(): void
+}
+
+/** A read-only copy that follows a replicated database. */
+export interface NativeStandby {
+  receive(envelope: Uint8Array): void
+  /** Gives how many it applied. */
+  apply(maxEnvelopes?: number): number
+  positions(): { received: NativeReplicationPosition; applied: NativeReplicationPosition }
+  /** Makes it an ordinary database, and closes it whatever happens. */
+  promote(): NativeReplicationPosition
+  close(): void
+}
+
+export interface NativePreparedMember {
+  kind: "main" | StoreRole
+  name?: string
+}
+
+export type PreparedOutcome = "unknown" | "prepared" | "committed" | "aborted"
+
 export interface ZovaNativeDatabase {
   readonly closed: boolean
   close(): void
@@ -223,6 +276,24 @@ export interface ZovaNativeDatabase {
   /** Why the last start failed, if duplicate values were the reason. */
   takeIndexBuildRefusal(): { at: string; key: string[] } | null
   indexBuilds(): NativeIndexBuildStatus[]
+  enableReplication(options: NativeReplicationOptions): void
+  disableReplication(): void
+  setReplicationOptions(options: NativeReplicationOptions): void
+  remintHistory(): void
+  replicationStatus(): NativeReplicationStatus
+  /** Names a point of the history that has everything committed so far. */
+  commitToken(): Uint8Array
+  readEnvelope(historyId: string, k: number): Uint8Array
+  /** Copies the database into a folder that does not exist yet. */
+  exportBootstrap(folder: string, standbyName: string): NativeReplicationPosition
+  acknowledge(standbyName: string, received: NativeReplicationPosition, applied: NativeReplicationPosition): void
+  forgetStandby(standbyName: string): void
+  beginPreparable(writes: NativePreparedMember[], reads: NativePreparedMember[]): void
+  prepareTransaction(id: Uint8Array): unknown
+  preparedTransactions(): { xid: Uint8Array; installed: boolean }[]
+  preparedOutcome(id: Uint8Array): PreparedOutcome
+  resolvePrepared(id: Uint8Array, decision: "commit" | "abort"): { outcome: PreparedOutcome }
+  forgetPrepared(id: Uint8Array): boolean
   listGraphs(): { name: string; nodeCount: bigint; edgeCount: bigint }[]
   createGraph(name: string): void
   deleteGraph(name: string): void
@@ -255,7 +326,14 @@ export interface ZovaNativeDatabaseConstructor {
 
 export interface ZovaNativeBinding {
   NativeDatabase: ZovaNativeDatabaseConstructor
+  NativeProducer: { open(path: string): NativeProducer }
+  NativeStandby: {
+    /** Makes a standby out of an exported folder. */
+    create(path: string, folder: string): void
+    open(path: string): NativeStandby
+  }
   createStore(role: StoreRole, path: string): void
+  commitTokenPosition(token: Uint8Array): NativeReplicationPosition
 }
 
 let cachedBinding: ZovaNativeBinding | null = null

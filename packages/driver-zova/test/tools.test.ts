@@ -457,3 +457,127 @@ describe("index builds", () => {
     expect(indexes()).toEqual([])
   })
 })
+
+describe("replication", () => {
+  async function values(file: string): Promise<number[]> {
+    const db: any = loadZovaNative().NativeDatabase.open(file, { readOnly: true })
+    const statement = db.prepare("SELECT x FROM t ORDER BY x")
+    const found: number[] = []
+    while (statement.step() === "row") found.push(Number(statement.columnInteger(0)))
+    statement.close()
+    db.close()
+    return found
+  }
+  async function catchUp(call: ZovaCall, standby: string, name: string) {
+    await call("startShipping", { path: standby, name })
+    let state
+    do state = await call("ship", { milliseconds: 100 })
+    while (state.applied < state.target)
+    await call("stopReplicating", {})
+    return state
+  }
+
+  test("keeps a standby up to date, which can be promoted", async () => {
+    withDatabase((db) => db.exec("CREATE TABLE t (x); INSERT INTO t VALUES (1)"))
+    const standby = join(dir, "standby.zova")
+    const { call, session } = await open()
+    expect(await call("replication", {})).toMatchObject({ enabled: false, standby: false })
+    await call("enableReplication", { policy: "retain" })
+    await call("createStandby", { path: standby, name: "copy" })
+    expect(existsSync(`${standby}-export`)).toBe(false)
+    expect(await values(standby)).toEqual([1])
+    expect(await failure(call("createStandby", { path: standby, name: "copy" }))).toContain("already exists")
+
+    withDatabase((db) => db.exec("INSERT INTO t VALUES (2)"))
+    expect((await catchUp(call, standby, "copy")).applied).toBeGreaterThan(1)
+    expect(await call("replication", {})).toMatchObject({ enabled: true, producerRunning: false })
+    expect(await values(standby)).toEqual([1, 2])
+
+    const reader = await zovaDriver.connect({ path: standby }, {}, { readOnly: true })
+    sessions.push(reader)
+    const onStandby = zovaCall((name, text) => reader.extras![name]!.run(text))
+    expect(await onStandby("replication", {})).toMatchObject({ enabled: false, standby: true })
+    expect(await failure(call("promoteStandby", { path: standby }))).toBe("Another program or connection has the standby open. Close it first.")
+    // The standby's own session gives it up.
+    await onStandby("promoteStandby", { path: standby })
+    await reader.close()
+    const promoted = loadZovaNative().NativeDatabase.open(standby)
+    promoted.exec("INSERT INTO t VALUES (3)")
+    promoted.close()
+    expect(await values(standby)).toEqual([1, 2, 3])
+    expect(await failure(call("startShipping", { path: standby, name: "copy" }))).toBe("The file is not a standby.")
+
+    await call("forgetStandby", { name: "copy" })
+    await call("setReplicationOptions", { policy: "invalidate", retentionLimitBytes: 1_000_000_000 })
+    await call("disableReplication", {})
+    expect(await call("replication", {})).toMatchObject({ enabled: false })
+    await session.close()
+  })
+
+  test("makes a standby from an exported folder, until a new history starts", async () => {
+    withDatabase((db) => db.exec("CREATE TABLE t (x); INSERT INTO t VALUES (1)"))
+    const { call } = await open()
+    await call("enableReplication", { policy: "invalidate" })
+    const folder = join(dir, "export")
+    await call("exportStandby", { folder, name: "far" })
+    const standby = join(dir, "far.zova")
+    await call("createStandby", { path: standby, folder })
+    expect(await values(standby)).toEqual([1])
+    await call("newHistory", {})
+    expect(await failure(call("startShipping", { path: standby, name: "far" }))).toBe(
+      "The standby follows another history than this database has now. Create it again.",
+    )
+  })
+
+  test("copies commits while the producer runs, and lets go when the session closes", async () => {
+    withDatabase((db) => db.exec("CREATE TABLE t (x)"))
+    const first = await open()
+    await first.call("enableReplication", { policy: "invalidate" })
+    const before = (await first.call("replication", {})).lastK
+    await first.call("startProducer", {})
+    withDatabase((db) => db.exec("INSERT INTO t VALUES (1)"))
+    while ((await first.call("replication", {})).lastK <= before) await Bun.sleep(5)
+    const second = await open()
+    expect(await failure(second.call("startProducer", {}))).toBe("The producer already runs, here or in another program.")
+    await first.session.close()
+    expect(await second.call("replication", {})).toMatchObject({ producerRunning: false })
+    expect(await failure((await open({ readOnly: true })).call("startProducer", {}))).toBe("This connection is read-only.")
+  })
+})
+
+describe("prepared transactions", () => {
+  test("are kept until they are committed or aborted", async () => {
+    withDatabase((db) => db.exec("CREATE TABLE t (x)"))
+    const reader = await open({ readOnly: true })
+    const { call } = await open()
+    const id = await call("prepareTransaction", { sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)" })
+    expect(id).toMatch(/^[0-9a-f]{32}$/)
+    expect(await reader.call("preparedTransactions", {})).toEqual([id])
+    expect(await reader.call("preparedOutcome", { id })).toBe("prepared")
+    const other = await open()
+    expect(await other.call("resolvePrepared", { id, decision: "commit" })).toBe("committed")
+    expect(await reader.call("preparedTransactions", {})).toEqual([])
+    expect(await call("resolvePrepared", { id, decision: "abort" })).toBe("committed")
+    await call("forgetPrepared", { id })
+    expect(await call("preparedOutcome", { id })).toBe("unknown")
+
+    const own = "0123456789abcdef0123456789abcdef"
+    expect(await call("prepareTransaction", { sql: "DELETE FROM t", id: own })).toBe(own)
+    expect(await call("resolvePrepared", { id: own, decision: "abort" })).toBe("aborted")
+    expect(await failure(call("prepareTransaction", { sql: "DELETE FROM t", id: own }))).toContain("ZOVA_PREPARED_ID_IN_USE")
+  })
+
+  test("leave nothing behind when they fail", async () => {
+    withDatabase((db) => db.exec("CREATE TABLE t (x)"))
+    const { call, session } = await open()
+    expect(await failure(call("prepareTransaction", { sql: "INSERT INTO t VALUES (1); SELECT nothing" }))).toContain("nothing")
+    expect(await session.transaction!()).toBe("idle")
+    expect(await failure(call("prepareTransaction", { sql: "COMMIT" }))).toBe(
+      "The statements ended the transaction, so nothing was prepared. Leave out COMMIT and ROLLBACK.",
+    )
+    expect(await failure(call("prepareTransaction", { sql: "DELETE FROM t", id: "x" }))).toBe(
+      "The id of a prepared transaction has 32 hexadecimal digits, not all of them 0.",
+    )
+    expect(await call("preparedTransactions", {})).toEqual([])
+  })
+})

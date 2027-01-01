@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { WorkerLike } from "@rowhound/driver-api"
 import { zovaDriver } from "@rowhound/driver-zova"
+import { loadZovaNative } from "../../driver-zova/src/native"
 import { DEFAULT_RESULT_LIMITS } from "../src/results/result-set"
 import { createWorkspace, type AskOptions, type Workspace } from "../src/workspace/workspace"
 import type { FieldValues, ToolAction } from "../src/zova/page"
@@ -335,6 +336,88 @@ test("an index build can be stopped, resumed and cancelled", async () => {
   await act("index-build", { sql: "CREATE INDEX IF NOT EXISTS by_x ON t (x)" })
   expect(tools().view().message).toBe("The index exists already.")
 }, 20_000)
+
+test("a standby is created, updated and promoted", async () => {
+  await sql("CREATE TABLE t (x); INSERT INTO t VALUES (1)")
+  await show("replication")
+  expect(await act("replication-enable", { copyLag: "x" })).toBe(
+    '"Most megabytes not yet in the history" must be a whole number from 1.',
+  )
+  expect(await act("replication-enable")).toBe(null)
+  const standby = join(dir, "standby.zova")
+  expect(await act("standby-create", { path: join(dir, "standby") })).toBe(null)
+  await sql("INSERT INTO t VALUES (2)")
+  expect(await act("standby-update", { path: standby })).toBe(null)
+  expect(tools().view().message).toBe("The standby is up to date.")
+
+  // It follows the database until it is stopped.
+  await sql("INSERT INTO t VALUES (3)")
+  await tools().start(action("standby-update"))
+  const following = tools().submit({ path: standby, name: "standby", until: "stopped" })
+  while (!tools().view().running?.progress?.startsWith("Up to date")) await Bun.sleep(5)
+  tools().stop()
+  await following
+  expect(tools().view().message).toBe("Stopped. The standby is up to date.")
+
+  const producing = tools().start(action("producer-run"))
+  while (!tools().view().running?.progress) await Bun.sleep(5)
+  tools().stop()
+  await producing
+  expect(tools().view().message).toBe("Stopped the producer")
+
+  // Closing the connection stops the producer, which would keep the database in use.
+  const last = tools().start(action("producer-run"))
+  while (!tools().view().running?.progress) await Bun.sleep(5)
+  await workspace.closeTab(workspace.activeTab()!)
+  await last
+  const { NativeDatabase } = loadZovaNative()
+  const source = NativeDatabase.open(join(dir, "main.zova"))
+  expect(source.replicationStatus().producerRunning).toBe(false)
+  source.disableReplication()
+  source.close()
+
+  await connect("standby", "standby.zova", "true")
+  await workspace.openZova()
+  await show("replication")
+  expect(page().actions!.map(({ id }) => id)).toEqual(["standby-promote"])
+  expect(await act("standby-promote")).toBe(null)
+  expect(page().notes!.at(-1)).toBe("It is off for this database.")
+  await sql("SELECT x FROM t")
+  expect(workspace.activeTab()!.view().results[0]!.outcome()).toMatchObject({ kind: "rows" })
+}, 20_000)
+
+test("replication can be exported, restarted and turned off", async () => {
+  await show("replication")
+  await act("replication-enable")
+  await act("standby-export", { folder: dir, name: "far" })
+  expect(existsSync(join(dir, "far-export"))).toBe(true)
+  expect(await act("standby-from-folder", { folder: join(dir, "far-export"), path: join(dir, "far.zova") })).toBe(null)
+  expect(await act("replication-restart")).toBe(null)
+  expect(await act("standby-update", { path: join(dir, "far.zova"), name: "far" })).toContain("another history")
+  expect(await act("standby-promote", { path: join(dir, "far.zova") })).toBe(null)
+  expect(await act("standby-forget", { name: "far" })).toBe(null)
+  expect(await act("replication-options", { policy: "retain" })).toBe(null)
+  expect(await act("replication-disable")).toBe(null)
+  expect(page().notes!.at(-1)).toBe("It is off for this database.")
+})
+
+test("a transaction is prepared, and committed later", async () => {
+  await sql("CREATE TABLE t (x)")
+  await show("prepared")
+  expect(await act("transaction-prepare", { sql: "INSERT INTO t VALUES (1)" })).toBe(null)
+  const id = page().facts![0]![1]
+  expect(page().facts![1]![1]).toBe("Waits for a decision")
+  await tools().back()
+  expect(rows()).toEqual([[id]])
+  await openRow(id)
+  await act("transaction-commit")
+  expect(page().facts![1]![1]).toBe("Committed")
+  await act("transaction-forget")
+  expect(rows()).toEqual([])
+  expect(await act("transaction-find", { id: "x" })).toContain("32 hexadecimal digits")
+  await act("transaction-find", { id })
+  expect(page().facts![1]![1]).toStartWith("Unknown")
+})
 
 test("a form keeps its values after a failure, and says what is missing", async () => {
   await tools().start(action("store-create"))

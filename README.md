@@ -207,6 +207,12 @@ read-only**, which is on by default.
   acknowledge the changes that each program following the table has not handled.
 - **Index builds:** build an index while others keep changing the table, with a
   progress count. You can stop a build, resume it later, or cancel it.
+- **Replication:** turn it on or off, create read-only copies of the database
+  (standbys), update a copy once or until you stop it, and make a copy an
+  ordinary database. Rowhound updates only copies whose files it can reach from
+  this computer.
+- **Prepared transactions:** save a transaction under an id, and commit or abort
+  it later, also from another program.
 
 ## Known limitations
 

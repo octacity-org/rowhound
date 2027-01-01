@@ -952,6 +952,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       tools = createZovaTools({
         client: createZovaClient({
           connection: driverConnection,
+          path: saved.config.path!,
           // A Zova file opens read-only unless its connection says otherwise.
           canWrite: !saved.readOnly && saved.config.readOnly === "false",
           alone: (run) => withDatabaseAlone(connection, run),

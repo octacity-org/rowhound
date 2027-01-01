@@ -6,7 +6,7 @@ export const ROLE_NAMES = { object: "Objects", vector: "Vectors", graph: "Graphs
 type Role = keyof typeof ROLE_NAMES
 
 /** A file dialog does not add the ending that Zova wants. */
-const zovaFile = (path: string) => (path.endsWith(".zova") ? path : `${path}.zova`)
+export const zovaFile = (path: string) => (path.endsWith(".zova") ? path : `${path}.zova`)
 
 const roleField = (roles: readonly Role[]): ToolField => ({
   name: "role",

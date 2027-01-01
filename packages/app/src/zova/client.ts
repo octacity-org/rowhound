@@ -3,6 +3,8 @@ import { zovaCall, type ZovaCall } from "@rowhound/driver-zova"
 
 /** Calls Zova's own features, each on the kind of session that it needs. */
 export interface ZovaClient {
+  /** The path of the database. */
+  readonly path: string
   /** Whether the connection may change the database. */
   readonly canWrite: boolean
   /** On the session that the sidebar reads with. */
@@ -22,14 +24,16 @@ const callOn = (session: DriverSession) => zovaCall((name, text) => session.extr
 
 export function createZovaClient(options: {
   connection: DriverConnection
+  path: string
   canWrite: boolean
   /** Closes the tabs' sessions while `run` has the database to itself. */
   alone: <T>(run: (session: DriverSession) => Promise<T>) => Promise<T>
 }): ZovaClient {
-  const { connection, canWrite, alone } = options
+  const { connection, path, canWrite, alone } = options
   const session: ZovaClient["session"] = (run, control) =>
     connection.withSession((own, signal) => run(callOn(own), signal), control)
   return {
+    path,
     canWrite,
     read: async (tool, args) => callOn(await connection.metadata())(tool, args),
     write: (tool, args) => session((call) => call(tool, args)),

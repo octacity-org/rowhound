@@ -617,7 +617,7 @@ export const zovaDriver: Driver = {
       transaction,
       async close(): Promise<void> {
         closeUnfinished?.()
-        zovaTools.close()
+        await zovaTools.close()
         if (!db.closed) {
           db.close()
         }
