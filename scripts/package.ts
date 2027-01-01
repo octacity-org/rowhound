@@ -10,7 +10,8 @@
 // examples/tasks/package.mts, examples/compile-chat.ts and docs/linux-packaging.md.
 
 import { chmodSync, copyFileSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { createRequire } from "node:module"
+import { dirname, join, resolve } from "node:path"
 
 const NAME = "Rowhound"
 const DESCRIPTION = "Desktop database client"
@@ -127,6 +128,16 @@ ${entries.join("\n")}
 </dict></plist>
 `,
   )
+  // Solo opens menus through this helper, and looks for it only here in a packaged app.
+  // `codesign --deep` does not sign programs in Resources, so it gets a signature of its own.
+  const soloSolid = createRequire(join(app, "package.json")).resolve("@solo/solid")
+  const soloNative = dirname(createRequire(soloSolid).resolve("@solo/native/package.json"))
+  const helperName = `solo-context-menu.darwin-${process.arch}`
+  const helper = join(contents, "Resources", helperName)
+  copyFileSync(join(soloNative, helperName), helper)
+  chmodSync(helper, 0o755)
+  await run(["codesign", "--force", "--sign", "-", helper])
+
   // There is no Apple certificate. Apple silicon runs no code without at least this signature.
   await run(["codesign", "--force", "--deep", "--sign", "-", join(volume, `${NAME}.app`)])
 
