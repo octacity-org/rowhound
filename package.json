@@ -15,6 +15,6 @@
     "@solidjs/signals": "2.0.6",
     "@solidjs/universal": "2.0.6",
     "solid-js": "2.0.6",
-    "@solo/native": "./vendor/solo-native-0.8.0.tgz"
+    "@solo/native": "./vendor/solo-native-0.9.0.tgz"
   }
 }

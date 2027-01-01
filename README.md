@@ -90,7 +90,7 @@ bun run start                       # builds the app and opens its window
 `bun run dev` runs the app with `solo dev`, which rebuilds it on changes.
 
 Solo is not on npm. Rowhound uses its
-[`v0.8.0` release](https://github.com/octacity-org/solo/releases/tag/v0.8.0):
+[`v0.9.0` release](https://github.com/octacity-org/solo/releases/tag/v0.9.0):
 the `@solo/solid` and `@solo/native` tarballs are in `vendor/`, and
 `bun install` runs `scripts/fetch-solo-native.ts`, which downloads this
 platform's native addon from the same release, checks its SHA-256 and puts it
