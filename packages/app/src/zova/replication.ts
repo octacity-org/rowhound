@@ -63,7 +63,7 @@ const promote = (run: (path: string) => Promise<void>, own?: string): ToolAction
     await run(own ?? path!)
     return own === undefined
       ? "The standby is an ordinary database now."
-      : 'This is an ordinary database now. To change it, turn off "read-only" in its connection.'
+      : 'This is an ordinary database now. To change it, turn off "Open file read-only" in its connection.'
   },
 })
 
@@ -94,7 +94,7 @@ async function updateStandby(
       if (control.signal.aborted || signal.aborted) {
         return done ? "Stopped. The standby is up to date." : "Stopped. The next update goes on from there."
       }
-      control.progress(done ? `Up to date at ${number(target)}` : `${number(applied)} of ${number(target)}`)
+      control.progress(done ? `Up to date at entry ${number(target)}` : `Entry ${number(applied)} of ${number(target)}`)
       if (done) await Bun.sleep(SLICE_MS)
     }
   })
@@ -162,11 +162,11 @@ export function replicationPage(client: ZovaClient): PageLoader {
       ],
       warnings: invalidation
         ? [
-            `The history ended at ${number(invalidation.lastValidK)}, because ${REASONS[invalidation.reason] ?? invalidation.reason}. Start a new history, and create the standbys again.`,
+            `The history ended at entry ${number(invalidation.lastValidK)}, because ${REASONS[invalidation.reason] ?? invalidation.reason}. Start a new history, and create the standbys again.`,
           ]
         : [],
       facts: [
-        ["Changes in the history", number(status.lastK)],
+        ["Entries in the history", number(status.lastK)],
         ["Not yet in the history", formatSize(status.copyLagBytes)],
         ["Kept for standbys", formatSize(status.retainedBytes)],
         ["Producer", status.producerRunning ? "Running" : "Not running"],
@@ -215,7 +215,7 @@ export function replicationPage(client: ZovaClient): PageLoader {
               while (!control.signal.aborted && !signal.aborted) {
                 await call("checkProducer", {})
                 const { lastK, copyLagBytes } = await call("replication", {})
-                control.progress(`${number(lastK)} changes in the history, ${formatSize(copyLagBytes)} waiting`)
+                control.progress(`Entries in the history: ${number(lastK)}. Waiting to go in: ${formatSize(copyLagBytes)}.`)
                 await Bun.sleep(SLICE_MS)
               }
               return "Stopped the producer"
