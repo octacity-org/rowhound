@@ -43,6 +43,16 @@ export interface NativeSplitStoreCounts {
   edges: bigint
 }
 
+/** Writes an object in parts. */
+export interface NativeObjectWriter {
+  readonly closed: boolean
+  write(data: Uint8Array): void
+  /** Gives the object's id. */
+  finish(): Uint8Array
+  cancel(): void
+  close(): void
+}
+
 export interface ZovaNativeDatabase {
   readonly closed: boolean
   close(): void
@@ -53,9 +63,20 @@ export interface ZovaNativeDatabase {
   inTransaction(): boolean
   /** Also brings this handle's schemas up to date with stores that others added or removed. */
   listStores(): NativeStoreInfo[]
+  /** A handle that works on one store. It has to be closed after use. */
+  store(role: StoreRole, name: string): ZovaNativeDatabase
   bindStore(role: StoreRole, path: string, name?: string): void
   splitStore(role: StoreRole, path: string, name?: string): NativeSplitStoreCounts
   unbindStore(role: StoreRole, name?: string): void
+  hasObject(id: Uint8Array): boolean
+  objectSize(id: Uint8Array): bigint
+  objectChunkCount(id: Uint8Array): bigint
+  readObjectRange(id: Uint8Array, offset: bigint, size: number): Uint8Array
+  objectWriter(): NativeObjectWriter
+  deleteObject(id: Uint8Array): void
+  kvPut(namespace: Uint8Array, key: Uint8Array, value: Uint8Array): void
+  kvDelete(namespace: Uint8Array, key: Uint8Array): void
+  kvClearNamespace(namespace: Uint8Array): void
 }
 
 export interface ZovaNativeDatabaseConstructor {

@@ -80,3 +80,9 @@ test("shows what is happening", () => {
   expect(running.text).toContain("3 of 4")
   expect(running.found).toEqual(["zova-stop"])
 })
+
+test("shows text and images", () => {
+  const previews = ["zova-text", "zova-image"]
+  expect(shown({ page: { title: "Note", text: "hello" } }, previews).found).toEqual(["zova-text"])
+  expect(shown({ page: { title: "Dot", image: "/tmp/dot.png" } }, previews).found).toEqual(["zova-image"])
+})

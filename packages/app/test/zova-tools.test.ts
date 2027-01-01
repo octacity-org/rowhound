@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { WorkerLike } from "@rowhound/driver-api"
@@ -133,6 +133,94 @@ describe("store files", () => {
     )
     expect(workspace.activeTab()!.view().session.transactionState).toBe("open")
   })
+})
+
+describe("objects", () => {
+  test("are added from a file, previewed, saved and deleted", async () => {
+    const text = join(dir, "note.txt")
+    writeFileSync(text, "hello\nworld")
+    await show("objects")
+    expect(await act("object-add", { path: text })).toBeNull()
+    expect(page().text).toBe("hello\nworld")
+    expect(page().facts).toContainEqual(["Size", "11 bytes"])
+    const id = page().facts![0]![1]
+    expect(await act("object-save", { path: join(dir, "copy.txt") })).toBeNull()
+    expect(readFileSync(join(dir, "copy.txt"), "utf8")).toBe("hello\nworld")
+    await tools().back()
+    expect(rows()).toEqual([[`${id.slice(0, 16)}…`, "11 bytes", "1"]])
+    expect(await act("object-find", { id: "00".repeat(32) })).toBe("There is no object with this id.")
+    expect(await act("object-find", { id })).toBeNull()
+    await act("object-delete")
+    expect(tools().view()).toMatchObject({ canGoBack: false, message: "Deleted the object" })
+    expect(rows()).toEqual([])
+  })
+
+  test("show images from a file that is gone once they are not shown", async () => {
+    const png = join(dir, "dot.png")
+    const image = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      "base64",
+    )
+    writeFileSync(png, image)
+    await show("objects")
+    await act("object-add", { path: png })
+    const first = page().image!
+    expect(readFileSync(first).equals(image)).toBe(true)
+    workspace.closeZova()
+    expect(existsSync(first)).toBe(false)
+    await workspace.openZova()
+    const again = page().image!
+    expect(existsSync(again)).toBe(true)
+    await tools().back()
+    expect(existsSync(again)).toBe(false)
+  })
+
+  test("are in the store that is chosen, when there are several", async () => {
+    await act("store-create", { role: "object", path: join(dir, "a.zova") })
+    await act("store-create", { role: "object", path: join(dir, "b.zova"), name: "extra" })
+    writeFileSync(join(dir, "x"), new Uint8Array([0, 255, 65]))
+    await show("objects")
+    expect(rows().map(([name]) => name)).toEqual(["default", "extra"])
+    await openRow("extra")
+    await act("object-add", { path: join(dir, "x") })
+    expect(page().text).toBe(`00000000  ${"00 ff 41".padEnd(47)}  ..A`)
+    await tools().back()
+    expect(page()).toMatchObject({ title: "Objects in extra" })
+    expect(rows().length).toBe(1)
+    await tools().back()
+    await openRow("default")
+    expect(rows()).toEqual([])
+  })
+})
+
+test("key-value entries are added, found, changed and deleted", async () => {
+  await show("key-value")
+  expect(await act("value-put", { namespace: "app", key: "user:1", value: "Ada" })).toBeNull()
+  expect(await act("value-put", { namespace: "61 70 70", key: "0xff", value: "0", format: "hex" })).toBe(
+    "Hexadecimal digits are 0–9 and a–f, two for each byte.",
+  )
+  await act("value-put", { namespace: "61 70 70", key: "0xff", value: "00", format: "hex" })
+  expect(rows()).toEqual([["app", "2", "4 bytes"]])
+  await openRow(Buffer.from("app").toString("hex"))
+  expect(rows()).toEqual([
+    ["user:1", "Ada", "3 bytes"],
+    ["0xff", "0x00", "1 byte"],
+  ])
+  await act("entries-find", { prefix: "user" })
+  expect(rows().length).toBe(1)
+  await openRow(Buffer.from("user:1").toString("hex"))
+  expect(page().text).toBe("Ada")
+  // The form starts with the value.
+  expect(await act("value-put")).toBeNull()
+  expect(page().text).toBe("Ada")
+  await act("value-put", { value: "Grace" })
+  expect(page().text).toBe("Grace")
+  await act("value-delete")
+  expect(rows()).toEqual([])
+  await tools().back()
+  await act("namespace-clear")
+  expect(rows()).toEqual([])
+  expect(tools().view().message).toBe("Deleted the entries in app")
 })
 
 test("a form keeps its values after a failure, and says what is missing", async () => {

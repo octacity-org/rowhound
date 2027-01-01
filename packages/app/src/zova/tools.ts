@@ -1,8 +1,14 @@
 import { errorText, type ZovaClient } from "./client"
 import type { FieldValues, PageLoader, ToolAction, ToolPage } from "./page"
+import { keyValuePage } from "./key-value"
+import { objectsPage } from "./objects"
 import { storesPage } from "./stores"
 
-export const ZOVA_SECTIONS = [{ id: "stores", label: "Store files", page: storesPage }] as const
+export const ZOVA_SECTIONS = [
+  { id: "stores", label: "Store files", page: storesPage },
+  { id: "objects", label: "Objects", page: objectsPage },
+  { id: "key-value", label: "Key-value data", page: keyValuePage },
+] as const
 
 export type ZovaSection = (typeof ZOVA_SECTIONS)[number]["id"]
 
@@ -30,6 +36,8 @@ export interface ZovaToolsController {
   view(): ZovaView
   /** Loads the shown page again. */
   reload(): Promise<void>
+  /** The view is closed. It loads nothing until `reload`. */
+  hide(): void
   showSection(section: ZovaSection): Promise<void>
   open(page: PageLoader): Promise<void>
   back(): Promise<void>
@@ -67,20 +75,25 @@ export function createZovaTools(options: {
   }
   let pages: PageLoader[] = [ZOVA_SECTIONS[0].page(client)]
   let load = 0
+  let hidden = false
   let controller: AbortController | null = null
   let run: Promise<void> = Promise.resolve()
 
   function update(changes: Partial<ZovaView>) {
+    if (changes.page !== undefined && changes.page !== view.page) view.page?.dispose?.()
     view = { ...view, ...changes }
     options.publish()
   }
 
   async function show(changes: Partial<ZovaView> = {}): Promise<void> {
     const id = ++load
-    update({ error: null, message: null, ...changes, loading: true, canGoBack: pages.length > 1 })
+    const canGoBack = pages.length > 1
+    update({ error: null, message: null, ...changes, loading: !hidden, canGoBack })
+    if (hidden) return
     try {
       const page = await pages.at(-1)!()
       if (id === load) update({ page, loading: false })
+      else page.dispose?.()
     } catch (error) {
       if (id === load) update({ page: null, loading: false, error: errorText(error) })
     }
@@ -108,7 +121,9 @@ export function createZovaTools(options: {
         progress: (progress) => update({ running: { action, progress } }),
       })
       if (typeof result === "function") pages.push(result)
-      await show({ running: null, form: null, message: typeof result === "string" ? result : null })
+      const done = typeof result === "object" ? result.back : result
+      if (typeof result === "object" && pages.length > 1) pages.pop()
+      await show({ running: null, form: null, message: typeof done === "string" ? done : null })
     } catch (error) {
       fail(errorText(error))
       // A part of it may be done.
@@ -120,14 +135,24 @@ export function createZovaTools(options: {
 
   /** Keeps the message about a failed action. */
   async function reloadQuietly() {
+    if (hidden) return
     const id = ++load
     const page = await pages.at(-1)!().catch(() => null)
     if (page && id === load) update({ page, loading: false })
+    else page?.dispose?.()
   }
 
   return {
     view: () => view,
-    reload: () => show(),
+    reload() {
+      hidden = false
+      return show()
+    },
+    hide() {
+      hidden = true
+      load++
+      update({ page: null, loading: false, form: view.running ? view.form : null })
+    },
     async showSection(section) {
       pages = [ZOVA_SECTIONS.find(({ id }) => id === section)!.page(client)]
       await show({ section, page: null })

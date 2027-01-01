@@ -195,6 +195,10 @@ read-only**, which is on by default.
 - **Store files:** keep objects, vectors or graphs in files of their own. You can
   make a store file, move existing data into one, detach it, and attach it again.
   Zova needs all files of a database to open it, so keep them together.
+- **Objects:** preview text, images and other bytes, add a file as an object, and
+  save an object to a file.
+- **Key-value data:** look through namespaces, find keys by how they start, and
+  add, change or delete entries as text or as hexadecimal digits.
 
 ## Known limitations
 

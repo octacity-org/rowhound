@@ -1,6 +1,6 @@
-import { existsSync, rmSync } from "node:fs"
+import { closeSync, existsSync, openSync, readSync, rmSync, writeSync } from "node:fs"
 import { resolve } from "node:path"
-import { createDriverError } from "@rowhound/driver-api"
+import { createDriverError, replaceFile } from "@rowhound/driver-api"
 import type { StoreRole, ZovaNativeBinding, ZovaNativeDatabase } from "./native.ts"
 
 /** The name that a session's `extras` has these tools under. */
@@ -18,6 +18,27 @@ export interface ZovaStore {
   readonly missing: boolean
 }
 
+/** The name of a store, or `null` for a database whose data of that kind is in the main file. */
+export type StoreName = string | null
+
+export interface ObjectInfo {
+  readonly id: string
+  readonly size: number
+  readonly chunks: number
+}
+
+export interface KeyValueEntry {
+  readonly key: Uint8Array
+  readonly size: number
+  /** The first bytes of the value. */
+  readonly start: Uint8Array
+}
+
+/** How much of a file is in memory while it becomes an object, or the other way round. */
+const COPY_BYTES = 1024 * 1024
+/** How much of each value a list shows. */
+const VALUE_START_BYTES = 120
+
 export interface ToolContext {
   readonly db: ZovaNativeDatabase
   readonly native: ZovaNativeBinding
@@ -34,6 +55,22 @@ const CONTENT_TABLE: Record<StoreRole, string> = {
   object: "_zova_objects",
   vector: "_zova_vector_collections",
   graph: "_zova_graphs",
+}
+
+const toBytes = (hex: string) => new Uint8Array(Buffer.from(hex, "hex"))
+const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
+/** A blob in SQL. */
+const blob = (hex: string) => {
+  if (!/^([0-9a-f]{2})*$/i.test(hex)) refuse("Those are not bytes in hexadecimal digits.")
+  return `x'${hex}'`
+}
+
+/** What follows every key that starts with `prefix`, or `null` if nothing can. */
+function afterPrefix(prefix: string): string | null {
+  const bytes = toBytes(prefix.replace(/(ff)+$/i, ""))
+  if (bytes.length === 0) return null
+  bytes[bytes.length - 1]! += 1
+  return toHex(bytes)
 }
 
 const refuse = (message: string): never => {
@@ -84,6 +121,37 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
     }
   }
 
+  /** Runs `work` with the database that holds a kind of data, and the name of its schema in SQL. */
+  function inStore<T>(role: StoreRole, name: StoreName, work: (db: ZovaNativeDatabase, schema: string) => T): T {
+    // Also makes this session see stores that others added.
+    const known = listStores()
+    if (name === null) return work(db, "main")
+    if (!known.some((store) => store.role === role && store.name === name)) {
+      refuse(`This database has no ${role} store named ${name}.`)
+    }
+    const view = db.store(role, name)
+    try {
+      return work(view, schemaOf(role, name))
+    } finally {
+      view.close()
+    }
+  }
+
+  const hasTable = (schema: string, table: string) =>
+    query(`SELECT 1 FROM ${schema}.sqlite_schema WHERE name = '${table}'`).length > 0
+
+  const number = (value: unknown) => Number(value as number | bigint)
+
+  function objectId(id: string): Uint8Array {
+    if (!/^[0-9a-f]{64}$/i.test(id)) refuse("An object's id has 64 hexadecimal digits.")
+    return toBytes(id)
+  }
+
+  /** One row more than a page tells whether there is another page. */
+  function page<T>(rows: T[], limit: number): { rows: T[]; more: boolean } {
+    return { rows: rows.slice(0, limit), more: rows.length > limit }
+  }
+
   const checkNewFile = (file: string) => {
     if (existsSync(file)) refuse(`A file already exists at ${file}`)
   }
@@ -124,6 +192,157 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
     detachStore({ role, name }: { role: StoreRole; name: string }) {
       mustWrite()
       db.unbindStore(role, name)
+    },
+
+    objects({ store, after = "", limit }: { store: StoreName; after?: string; limit: number }) {
+      return inStore("object", store, (_, schema) => {
+        if (!hasTable(schema, "_zova_objects")) return { objects: [] as ObjectInfo[], more: false, count: 0 }
+        const { rows, more } = page(
+          query(
+            `SELECT object_id, size_bytes, chunk_count FROM ${schema}._zova_objects
+             WHERE object_id > ${blob(after)} ORDER BY object_id LIMIT ${limit + 1}`,
+          ),
+          limit,
+        )
+        const [total] = query(`SELECT count(*) AS count FROM ${schema}._zova_objects`)
+        const objects = rows.map(
+          ({ object_id, size_bytes, chunk_count }): ObjectInfo => ({
+            id: toHex(object_id as Uint8Array),
+            size: number(size_bytes),
+            chunks: number(chunk_count),
+          }),
+        )
+        return { objects, more, count: number(total!.count) }
+      })
+    },
+
+    /** An object with its first bytes, or `null` if there is none with this id. */
+    object({ store, id, limit }: { store: StoreName; id: string; limit: number }) {
+      const key = objectId(id)
+      return inStore("object", store, (db) => {
+        if (!db.hasObject(key)) return null
+        const size = Number(db.objectSize(key))
+        return {
+          id: toHex(key),
+          size,
+          chunks: Number(db.objectChunkCount(key)),
+          bytes: new Uint8Array(db.readObjectRange(key, 0n, Math.min(size, limit))),
+        }
+      })
+    },
+
+    /** Gives the object's id. */
+    importObject({ store, path: file }: { store: StoreName; path: string }): string {
+      mustWrite()
+      const source = openSync(file, "r")
+      try {
+        return inStore("object", store, (db) => {
+          const writer = db.objectWriter()
+          try {
+            const part = new Uint8Array(COPY_BYTES)
+            for (let size = readSync(source, part); size > 0; size = readSync(source, part)) {
+              writer.write(part.slice(0, size))
+            }
+            return toHex(writer.finish())
+          } catch (error) {
+            if (!writer.closed) writer.cancel()
+            throw error
+          } finally {
+            if (!writer.closed) writer.close()
+          }
+        })
+      } finally {
+        closeSync(source)
+      }
+    },
+
+    exportObject({ store, id, path: file }: { store: StoreName; id: string; path: string }): Promise<void> {
+      const key = objectId(id)
+      return replaceFile(file, async (temporaryPath) => {
+        const target = openSync(temporaryPath, "wx")
+        try {
+          inStore("object", store, (db) => {
+            const size = Number(db.objectSize(key))
+            for (let at = 0; at < size; ) {
+              const part = db.readObjectRange(key, BigInt(at), Math.min(size - at, COPY_BYTES))
+              for (let done = 0; done < part.length; ) done += writeSync(target, part, done)
+              at += part.length
+            }
+          })
+        } finally {
+          closeSync(target)
+        }
+      })
+    },
+
+    deleteObject({ store, id }: { store: StoreName; id: string }) {
+      mustWrite()
+      const key = objectId(id)
+      inStore("object", store, (db) => db.deleteObject(key))
+    },
+
+    namespaces() {
+      if (!hasTable("main", "_zova_kv")) return []
+      return query(
+        `SELECT namespace, count(*) AS entries, sum(length(value)) AS bytes FROM main._zova_kv
+         GROUP BY namespace ORDER BY namespace`,
+      ).map(({ namespace, entries, bytes }) => ({
+        namespace: namespace as Uint8Array,
+        entries: number(entries),
+        bytes: number(bytes),
+      }))
+    },
+
+    entries({ namespace, prefix = "", after, limit }: { namespace: string; prefix?: string; after?: string; limit: number }) {
+      if (!hasTable("main", "_zova_kv")) return { entries: [] as KeyValueEntry[], more: false }
+      const end = afterPrefix(prefix)
+      const conditions = [
+        `namespace = ${blob(namespace)}`,
+        `key >= ${blob(prefix)}`,
+        ...(end === null ? [] : [`key < ${blob(end)}`]),
+        ...(after === undefined ? [] : [`key > ${blob(after)}`]),
+      ]
+      const { rows, more } = page(
+        query(
+          `SELECT key, length(value) AS size, substr(value, 1, ${VALUE_START_BYTES}) AS start FROM main._zova_kv
+           WHERE ${conditions.join(" AND ")} ORDER BY key LIMIT ${limit + 1}`,
+        ),
+        limit,
+      )
+      const entries = rows.map(
+        ({ key, size, start }): KeyValueEntry => ({
+          key: key as Uint8Array,
+          size: number(size),
+          start: start as Uint8Array,
+        }),
+      )
+      return { entries, more }
+    },
+
+    /** A value's first bytes, or `null` if there is no such key. */
+    value({ namespace, key, limit }: { namespace: string; key: string; limit: number }) {
+      if (!hasTable("main", "_zova_kv")) return null
+      const [row] = query(
+        `SELECT length(value) AS size, substr(value, 1, ${limit}) AS start FROM main._zova_kv
+         WHERE namespace = ${blob(namespace)} AND key = ${blob(key)}`,
+      )
+      return row ? { size: number(row.size), bytes: row.start as Uint8Array } : null
+    },
+
+    putValue({ namespace, key, value }: { namespace: string; key: string; value: string }) {
+      mustWrite()
+      for (const hex of [namespace, key, value]) blob(hex)
+      db.kvPut(toBytes(namespace), toBytes(key), toBytes(value))
+    },
+
+    deleteValue({ namespace, key }: { namespace: string; key: string }) {
+      mustWrite()
+      db.kvDelete(toBytes(namespace), toBytes(key))
+    },
+
+    clearNamespace({ namespace }: { namespace: string }) {
+      mustWrite()
+      db.kvClearNamespace(toBytes(namespace))
     },
   }
 }

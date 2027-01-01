@@ -37,8 +37,11 @@ export interface ToolAction {
   /** Left out of a page that cannot change the database. */
   readonly writes?: boolean
   confirm?(values: FieldValues): { message: string; detail: string; button: string }
-  /** Gives the page to open next, or a message about what it did. */
-  run(values: FieldValues, control: ActionControl): Promise<PageLoader | string | void>
+  /**
+   * Gives the page to open next, or a message about what it did. `back` also leaves the page, for
+   * an action that deleted what it shows.
+   */
+  run(values: FieldValues, control: ActionControl): Promise<PageLoader | string | { back: string } | void>
 }
 
 export interface ToolRow {
@@ -69,7 +72,9 @@ export interface ToolPage {
   readonly actions?: readonly ToolAction[]
   readonly lists?: readonly ToolList[]
   readonly text?: string
-  /** An image as a data URL. */
+  /** The path of an image. */
   readonly image?: string
+  /** Called once the page is no longer shown. */
+  dispose?(): void
   readonly graph?: DiagramModel
 }

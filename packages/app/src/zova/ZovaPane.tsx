@@ -1,6 +1,6 @@
 import { createSignal, For, Show, type Accessor } from "solid-js"
 import { Button, Dialog, Select, Text, View } from "@solo/solid"
-import { soloTheme, type ShellTheme } from "../shell/theme"
+import { MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
 import { ActionButton, Field, IconButton, Notice, ONE_LINE, TextField } from "../ui/controls"
 import type { ToolAction, ToolField, ToolList, ToolPage, ToolRow } from "./page"
 import { ZOVA_SECTIONS, type ZovaToolsController, type ZovaView } from "./tools"
@@ -335,6 +335,35 @@ function Page(props: ZovaPaneProps & { page: ToolPage }) {
       <For each={props.page.lists ?? []}>
         {(list) => <List list={list} allowed={allowed} tools={props.tools} theme={props.theme} />}
       </For>
+      <Show when={props.page.text}>
+        <textarea
+          testId="zova-text"
+          readOnly
+          value={props.page.text}
+          theme={soloTheme(props.theme())}
+          style={{
+            height: 420,
+            flexShrink: 0,
+            padding: 10,
+            borderWidth: 1,
+            borderRadius: 6,
+            borderColor: props.theme().border,
+            backgroundColor: props.theme().bg,
+            fontFamily: MONO_FONT,
+            fontSize: 12,
+            color: props.theme().text,
+          }}
+        />
+      </Show>
+      <Show when={props.page.image}>
+        {/* @ts-expect-error Solo's types leave out `src` and `objectFit`. */}
+        <img
+          testId="zova-image"
+          src={props.page.image}
+          objectFit="scaleDown"
+          style={{ width: "100%", height: 420, flexShrink: 0 }}
+        />
+      </Show>
     </>
   )
 }

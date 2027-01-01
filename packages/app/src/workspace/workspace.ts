@@ -363,14 +363,19 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   function showDiagram(next: DiagramView | null) {
     diagram = next
     setDiagramView(next)
-    zova = null
-    setZovaView(null)
+    hideZova()
   }
 
   /** Each is kept while its connection is open, since an action can go on while the view is closed. */
   const zovaTools = new Map<OpenConnection, ZovaToolsController>()
   let zova: OpenConnection | null = null
   const [zovaView, setZovaView] = createSignal<ZovaView | null>(null)
+  function hideZova() {
+    const shown = zova
+    zova = null
+    setZovaView(null)
+    if (shown) zovaTools.get(shown)?.hide()
+  }
 
   function publishTabs() {
     setTabsView([...tabs])
@@ -962,8 +967,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     }
     showDiagram(null)
     zova = connection
-    setZovaView(tools.view())
-    if (!tools.view().running) await tools.reload()
+    await tools.reload()
   }
 
   async function openGenerate(scope?: { schema: string; table?: string }): Promise<void> {
@@ -1201,6 +1205,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
         tab.publish()
       }
     }
+    hideZova()
     // The app would not end before a database that runs inside it has finished its statement.
     const stopped = Promise.all([
       backupRun,

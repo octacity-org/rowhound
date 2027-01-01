@@ -1,3 +1,4 @@
+import type { StoreName } from "@rowhound/driver-zova"
 import type { ZovaClient } from "./client"
 import type { PageLoader, ToolAction, ToolField } from "./page"
 
@@ -22,6 +23,25 @@ const NAME: ToolField = {
 
 const count = (amount: bigint, one: string, many = `${one}s`) =>
   amount === 0n ? [] : [`${amount.toLocaleString("en-US")} ${amount === 1n ? one : many}`]
+
+/** The page of a kind of data, or a list of its stores first if there are several. */
+export function inEachStore(client: ZovaClient, role: Role, page: (store: StoreName) => PageLoader): PageLoader {
+  return async () => {
+    const stores = (await client.read("stores", {})).stores.filter((store) => store.role === role)
+    if (stores.length < 2) return page(stores[0]?.name ?? null)()
+    return {
+      title: ROLE_NAMES[role],
+      lists: [
+        {
+          columns: ["Store", "File"],
+          widths: [1, 4],
+          empty: "",
+          rows: stores.map(({ name, path }) => ({ id: name, cells: [name, path], open: page(name) })),
+        },
+      ],
+    }
+  }
+}
 
 export function storesPage(client: ZovaClient): PageLoader {
   return async () => {
