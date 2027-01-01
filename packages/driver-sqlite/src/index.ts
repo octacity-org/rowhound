@@ -12,6 +12,7 @@ import {
   type Dialect,
   type Driver,
   type DriverError,
+  type ExecuteOptions,
   type Introspector,
   type ObjectColumn,
   type ObjectConstraint,
@@ -25,6 +26,8 @@ import {
 
 const DEFAULT_BUSY_TIMEOUT_MS = 5000
 const CLOSED_BY_NEXT_QUERY = "Result closed because another query started on this session"
+/** How long a resumable result may keep its lock while nobody reads it. */
+const IDLE_LOCK_MS = 500
 
 function quoteSqliteIdentifier(name: string): string {
   return `"${name.replaceAll('"', '""')}"`
@@ -69,6 +72,7 @@ function createSqliteQueryHandle(
   onStart: (close: () => void) => void,
   sql: string,
   params?: unknown[],
+  options?: ExecuteOptions,
 ): QueryHandle {
   const bindings = (params ?? []) as never[]
   let prepared: Statement | null = null
@@ -81,8 +85,12 @@ function createSqliteQueryHandle(
   let exhausted = false
   let closed = false
   let initError: DriverError | null = null
+  let rowsRead = 0
+  let lastRead: Record<string, unknown> | null = null
+  let idle: ReturnType<typeof setTimeout> | undefined
 
   const cleanupPrepared = () => {
+    clearTimeout(idle)
     if (prepared) {
       try {
         prepared.finalize()
@@ -139,6 +147,30 @@ function createSqliteQueryHandle(
     }
   }
 
+  /** Gives up the lock until the next fetch. */
+  const release = () => {
+    iterator = null
+    cleanupPrepared()
+  }
+
+  /** Runs the query again and moves to just after the last row that was read. */
+  const resume = (): Iterator<Record<string, unknown>> => {
+    onStart(closeIfUnfinished)
+    prepared = db.prepare(sql)
+    const again = prepared.iterate(...bindings) as Iterator<Record<string, unknown>>
+    for (let at = 1; ; at++) {
+      const next = again.next()
+      if (next.done) {
+        throw new Error("These rows have changed. Run the query again to see the rest.")
+      }
+      // New rows may have moved it down. Equal rows before it do not count.
+      if (at >= rowsRead && Bun.deepEquals(next.value, lastRead)) {
+        rowsRead = at
+        return again
+      }
+    }
+  }
+
   return {
     async columns(): Promise<Column[]> {
       ensureInitialized()
@@ -167,11 +199,10 @@ function createSqliteQueryHandle(
         }
         return slice.map((row) => row.map((cell) => encodeValue(cell)))
       }
-      if (!iterator) {
-        return null
-      }
       const batch: Row[] = []
       try {
+        clearTimeout(idle)
+        iterator ??= resume()
         while (batch.length < limit) {
           const next = iterator.next()
           if (next.done) {
@@ -181,6 +212,8 @@ function createSqliteQueryHandle(
             break
           }
           const record = next.value
+          rowsRead += 1
+          lastRead = record
           batch.push(cols.map((col) => encodeValue(record[col.name])))
         }
       } catch (error) {
@@ -189,6 +222,7 @@ function createSqliteQueryHandle(
         cleanupPrepared()
         throw mapSqliteError(error)
       }
+      if (options?.resumable && lastRead && !exhausted) idle = setTimeout(release, IDLE_LOCK_MS)
       return batch.length > 0 ? batch : null
     },
     async rowsAffected(): Promise<number | null> {
@@ -409,8 +443,8 @@ export const sqliteDriver: Driver = {
       closeUnfinished = close
     }
     const introspect = createSqliteIntrospector(db)
-    const execute = (sql: string, params?: unknown[]): QueryHandle =>
-      createSqliteQueryHandle(db, onStart, sql, params)
+    const execute: Session["execute"] = (sql, params, options) =>
+      createSqliteQueryHandle(db, onStart, sql, params, options)
 
     const transaction = async (): Promise<TransactionState> => (db.inTransaction ? "open" : "idle")
 

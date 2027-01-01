@@ -21,6 +21,7 @@ import {
   type Column,
   type DbObject,
   type DriverError,
+  type ExecuteOptions,
   type Introspector,
   type ObjectDetail,
   type Row,
@@ -182,11 +183,16 @@ export class DriverSession {
     }
   }
 
-  async execute(sql: string, params?: unknown[]): Promise<DriverQueryHandle> {
+  async execute(
+    sql: string,
+    params?: unknown[],
+    options?: ExecuteOptions,
+  ): Promise<DriverQueryHandle> {
     const result = (await this.send({
       type: "execute",
       sql,
       params,
+      options,
     })) as Extract<WorkerResult, { type: "execute" }>
 
     const { queryId } = result

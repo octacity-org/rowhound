@@ -251,6 +251,60 @@ describe("sqliteDriver", () => {
     await session.close()
   })
 
+  describe("a resumable result", () => {
+    const sql = "SELECT id FROM t ORDER BY id DESC"
+    const ids = (rows: unknown) => (rows as { value: number }[][] | null)?.map(([id]) => id!.value)
+
+    async function open() {
+      const dbPath = makeTempDbPath()
+      const other = new Database(dbPath)
+      other.run("PRAGMA busy_timeout = 2000")
+      other.run("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+      other.run("INSERT INTO t (id) VALUES (10), (20), (30), (40), (50)")
+      const session = await sqliteDriver.connect({ path: dbPath }, {}, { readOnly: false })
+      const close = async () => {
+        await session.close()
+        other.close()
+      }
+      return { session, other, close }
+    }
+
+    test("does not keep others from writing, and goes on after its last row", async () => {
+      const { session, other, close } = await open()
+      const result = session.execute(sql, undefined, { resumable: true })
+      expect(ids(await result.fetch(2))).toEqual([50, 40])
+      await Bun.sleep(700)
+      // New rows above and a deleted one below the last row read.
+      other.run("PRAGMA busy_timeout = 0")
+      other.run("INSERT INTO t (id) VALUES (60), (70)")
+      other.run("DELETE FROM t WHERE id = 20")
+      expect(ids(await result.fetch(1))).toEqual([30])
+      expect(ids(await result.fetch(5))).toEqual([10])
+      expect(await result.fetch(5)).toBeNull()
+      await close()
+    })
+
+    test("says so when its last row is gone", async () => {
+      const { session, other, close } = await open()
+      const result = session.execute(sql, undefined, { resumable: true })
+      await result.fetch(2)
+      await Bun.sleep(700)
+      other.run("DELETE FROM t WHERE id = 40")
+      const error = await result.fetch(2).catch((error) => error)
+      expect(error.message).toBe("These rows have changed. Run the query again to see the rest.")
+      await close()
+    })
+
+    test("goes on where it was among equal rows", async () => {
+      const { session, close } = await open()
+      const result = session.execute("SELECT 1 AS one FROM t", undefined, { resumable: true })
+      expect((await result.fetch(3))?.length).toBe(3)
+      await Bun.sleep(700)
+      expect((await result.fetch(9))?.length).toBe(2)
+      await close()
+    })
+  })
+
   test("runs end-to-end through DriverConnection in a real Bun Worker", async () => {
     const dbPath = makeTempDbPath()
     const workerUrl = new URL("../src/worker.ts", import.meta.url).href

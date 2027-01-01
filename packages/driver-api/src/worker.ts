@@ -61,7 +61,7 @@ export function serveDriver(driver: Driver, target: WorkerMessageTarget = global
           if (!session) {
             throw createDriverError("connection-lost", "Session is not connected")
           }
-          const handle = session.execute(request.sql, request.params)
+          const handle = session.execute(request.sql, request.params, request.options)
           // Request numbers go on counting when a cancel replaces the Worker, so an
           // old handle never reaches a newer query.
           const queryId = request.id

@@ -109,6 +109,14 @@ export interface QueryHandle {
   rowsAffected(): Promise<number | null>
 }
 
+export interface ExecuteOptions {
+  /**
+   * The query may run again to read the rest of its rows. A driver whose unfinished results lock
+   * the database then releases the lock while nothing is read.
+   */
+  resumable?: boolean
+}
+
 export interface Introspector {
   schemas(): Promise<string[]>
   objects(schema: string): Promise<DbObject[]>
@@ -129,7 +137,7 @@ export type TransactionState = "idle" | "open" | "failed"
 
 export interface Session {
   introspect: Introspector
-  execute(sql: string, params?: unknown[]): QueryHandle
+  execute(sql: string, params?: unknown[], options?: ExecuteOptions): QueryHandle
   cancel?(handle: QueryHandle): Promise<void>
   transaction?(): Promise<TransactionState>
   close(): Promise<void>

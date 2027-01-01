@@ -6,6 +6,7 @@ import type {
   Column,
   DbObject,
   DriverError,
+  ExecuteOptions,
   ObjectDetail,
   Row,
   TransactionState,
@@ -27,6 +28,7 @@ export type WorkerRequestPayload =
       type: "execute"
       sql: string
       params?: unknown[]
+      options?: ExecuteOptions
     }
   | {
       type: "columns"

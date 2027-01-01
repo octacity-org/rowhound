@@ -19,6 +19,7 @@ export {
   type ObjectConstraint,
   type ObjectDetail,
   type ObjectIndex,
+  type ExecuteOptions,
   type QueryHandle,
   type Row,
   type Session,
