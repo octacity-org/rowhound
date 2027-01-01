@@ -98,6 +98,31 @@ describe("App shell (#18)", () => {
     }
   })
 
+  test("leaves room for the macOS window buttons, except in full screen", () => {
+    const [appearance] = createSignal<SystemAppearance>("dark")
+    const [fullscreen, setFullscreen] = createSignal(false)
+    const root = mountApp(() => (
+      <AppShell appearance={appearance} platform="darwin" fullscreen={fullscreen} />
+    ))
+    const strip = () => findByTestId(root.renderer, "window-buttons")
+    const width = () => findByTestId(root.renderer, "sidebar-pane")?.style.width as number
+    try {
+      toggleSidebar()
+      expect(strip()).toBeDefined()
+      const windowed = width()
+
+      setFullscreen(true)
+      expect(strip()).toBeUndefined()
+      expect(width()).toBeLessThan(windowed)
+
+      setFullscreen(false)
+      expect(strip()).toBeDefined()
+      expect(width()).toBe(windowed)
+    } finally {
+      root.unmount()
+    }
+  })
+
   test("reacts to light and dark appearance changes", () => {
     const [appearance, setAppearance] = createSignal<SystemAppearance>("light")
     const root = mountApp(() => <AppShell appearance={appearance} platform="linux" />)

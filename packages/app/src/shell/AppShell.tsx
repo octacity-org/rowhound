@@ -29,6 +29,8 @@ export interface AppShellProps {
   appearance?: Accessor<SystemAppearance>
   /** Override platform detection (defaults to `process.platform`). */
   platform?: string
+  /** True while the window is in full screen, where macOS hides the window buttons. */
+  fullscreen?: Accessor<boolean>
   handlers?: ShellCommandHandlers
   availability?: ShellCommandAvailability
   /** The list of connections. `compact` is true while the sidebar is closed to a narrow strip. */
@@ -184,7 +186,7 @@ export function AppShell(props: AppShellProps) {
   /** The editor's part of the height it shares with the results. */
   const [editorShare, setEditorShare] = createSignal(0.42)
   let panes = { top: 0, height: 0 }
-  const ownsTitlebar = platform === "darwin"
+  const showsWindowButtons = () => platform === "darwin" && !props.fullscreen?.()
 
   const toggleSidebar = () => {
     setSidebarOpen((v) => !v)
@@ -238,7 +240,7 @@ export function AppShell(props: AppShellProps) {
           style={{
             width: sidebarOpen()
               ? sidebarWidth()
-              : ownsTitlebar
+              : showsWindowButtons()
                 ? TRAFFIC_LIGHTS_WIDTH
                 : CLOSED_SIDEBAR_WIDTH,
             flexShrink: 0,
@@ -249,8 +251,12 @@ export function AppShell(props: AppShellProps) {
             borderColor: theme().border,
           }}
         >
-          <Show when={ownsTitlebar}>
-            <View windowDragRegion style={{ height: TRAFFIC_LIGHTS_HEIGHT, flexShrink: 0 }} />
+          <Show when={showsWindowButtons()}>
+            <View
+              testId="window-buttons"
+              windowDragRegion
+              style={{ height: TRAFFIC_LIGHTS_HEIGHT, flexShrink: 0 }}
+            />
           </Show>
           <View
             style={{

@@ -85,6 +85,8 @@ function createWorkerForDriver(driverId: string): WorkerLike | undefined {
  */
 let confirmQuit = async () => true
 
+const [fullscreen, setFullscreen] = createSignal(false)
+
 function RowhoundApp() {
   const store = createConnectionStore()
   const [connections, setConnections] = createSignal<SavedConnection[]>([])
@@ -144,6 +146,7 @@ function RowhoundApp() {
   return (
     <AppShell
       appearance={appearance}
+      fullscreen={fullscreen}
       handlers={{
         onNewConnection: () => connectionActions?.newConnection(),
         onNewDatabaseFile: () => connectionActions?.newDatabaseFile(),
@@ -319,6 +322,7 @@ const root = render(() => <RowhoundApp />, {
   async onQuitRequest() {
     if (await confirmQuit()) root.quitApplication()
   },
+  onPlacementChange: () => setFullscreen(root.isFullscreen()),
   // The app draws its own title bar on macOS. Elsewhere this would remove the window's buttons.
   ...(process.platform === "darwin"
     ? { titlebarTransparent: true, appOwnsTitlebarDrag: true, trafficLightX: 16, trafficLightY: 16 }
