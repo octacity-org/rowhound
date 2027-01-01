@@ -2,6 +2,8 @@ import { closeSync, existsSync, openSync, readSync, rmSync, writeSync } from "no
 import { resolve } from "node:path"
 import { createDriverError, replaceFile } from "@rowhound/driver-api"
 import type {
+  NativeIndexBuild,
+  NativeTrackingStatus,
   NativeVectorValues,
   StoreRole,
   VectorElementType,
@@ -57,6 +59,18 @@ export interface GraphEdge {
   readonly from: string
   readonly type: string
   readonly to: string
+}
+
+/** How many changed rows, and how many bytes of them, Zova keeps for a table's consumers. */
+export interface TrackingLimits {
+  readonly keys: number
+  readonly bytes: number
+}
+
+export interface TrackedTable extends Omit<NativeTrackingStatus, "table"> {
+  readonly name: string
+  /** The table is gone, but not what was kept of its changes. */
+  readonly dropped: boolean
 }
 
 /** How much of a file is in memory while it becomes an object, or the other way round. */
@@ -216,11 +230,57 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
     return toElements(values, elementType)
   }
 
+  /** The names of the main file's tables, without those of SQLite and Zova. */
+  const userTables = () =>
+    query(
+      `SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
+         AND name NOT LIKE '\\_zova\\_%' ESCAPE '\\' ORDER BY name`,
+    ).map(({ name }) => name as string)
+
+  function trackingOf(table: string): TrackedTable | null {
+    try {
+      const { table: name, ...status } = db.trackingStatus(table)
+      return { ...status, name: name ?? table, dropped: !name }
+    } catch (error) {
+      if (String(error).includes("ZOVA_TRACKING_NOT_TRACKED")) return null
+      throw error
+    }
+  }
+
+  function trackedTables(tables: readonly string[]): TrackedTable[] {
+    if (!hasTable("main", "_zova_ct_state")) return []
+    const names = query("SELECT name FROM main._zova_ct_state").map(({ name }) => name as string)
+    const found = names.map(trackingOf)
+    // Zova keeps the old name of a renamed table there, and answers only to the new one.
+    if (found.includes(null)) found.push(...tables.filter((name) => !names.includes(name)).map(trackingOf))
+    const byId = new Map(found.flatMap((table) => (table ? [[table.id, table] as const] : [])))
+    return [...byId.values()].sort((a, b) => (a.name < b.name ? -1 : 1))
+  }
+
+  /** The index build that later calls step. */
+  let build: NativeIndexBuild | null = null
+
+  function closeBuild() {
+    if (build && !build.closed) build.close()
+    build = null
+  }
+
+  function openBuild(open: () => NativeIndexBuild | null): boolean {
+    mustWrite()
+    closeBuild()
+    build = open()
+    return build !== null
+  }
+
+  function refuseDuplicate({ key }: { key: string[] }): never {
+    return refuse(`The index cannot be unique: several rows have the value ${key.join(", ")}.`)
+  }
+
   const checkNewFile = (file: string) => {
     if (existsSync(file)) refuse(`A file already exists at ${file}`)
   }
 
-  return {
+  const tools = {
     stores: () => ({ stores: listStores(), inMain: kindsInMain() }),
 
     createStore({ role, path: file, name = DEFAULT_STORE }: { role: StoreRole; path: string; name?: string }) {
@@ -477,6 +537,117 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
       )
     },
 
+    trackedTables() {
+      const tables = userTables()
+      const tracked = trackedTables(tables)
+      const names = new Set(tracked.map(({ name }) => name))
+      return { tracked, untracked: tables.filter((name) => !names.has(name)) }
+    },
+
+    trackTable({ table, keys, bytes }: TrackingLimits & { table: string }) {
+      mustWrite()
+      db.trackTable(table, { keys, bytes })
+    },
+
+    setTrackingLimits({ table, keys, bytes }: TrackingLimits & { table: string }) {
+      mustWrite()
+      db.setTrackingBudgets(table, { keys, bytes })
+    },
+
+    untrackTable({ table }: { table: string }) {
+      mustWrite()
+      db.untrackTable(table)
+    },
+
+    /** Starts a consumer at the newest change. One that exists starts over there. */
+    addConsumer({
+      table,
+      consumer,
+      ...options
+    }: { table: string; consumer: string; lagLimit?: number; leaseMs?: number }) {
+      mustWrite()
+      if (consumer.startsWith("_zova_")) refuse("The name of a consumer cannot start with _zova_.")
+      db.registerTrackingConsumer(table, consumer, options)
+    },
+
+    removeConsumer({ table, consumer }: { table: string; consumer: string }) {
+      mustWrite()
+      db.unregisterTrackingConsumer(table, consumer)
+    },
+
+    /** Changes that the consumer has not acknowledged, from the oldest on. */
+    changes({ table, consumer, after, limit }: { table: string; consumer: string; after?: string; limit: number }) {
+      const { cursor, ackRevision, reachedHead, ...rest } = db.readTrackingPage(
+        table,
+        consumer,
+        after === undefined ? null : toBytes(after),
+        { limit },
+      )
+      return { ...rest, cursor: toHex(cursor), upTo: ackRevision, more: !reachedHead }
+    },
+
+    acknowledge({ table, consumer, revision }: { table: string; consumer: string; revision: number }) {
+      mustWrite()
+      db.acknowledgeTracking(table, consumer, revision)
+    },
+
+    /** Deletes changes that no consumer needs, and ends the consumers that are past their limits. */
+    cleanUpTracking({ table }: { table: string }) {
+      mustWrite()
+      while (db.maintainTracking(table));
+    },
+
+    resetTracking({ table }: { table: string }) {
+      mustWrite()
+      db.resetTracking(table)
+    },
+
+    indexBuilds: () => db.indexBuilds(),
+
+    /** Opens a build for `stepIndexBuild`. Gives `false` if the index exists already. */
+    startIndexBuild({ sql }: { sql: string }): boolean {
+      return openBuild(() => {
+        try {
+          return db.startIndexBuild(sql)
+        } catch (error) {
+          const refusal = db.takeIndexBuildRefusal()
+          if (refusal) refuseDuplicate(refusal)
+          if (String(error).includes("ZOVA_INVALID_ARGUMENT")) {
+            refuse("Zova cannot build this. Write one CREATE INDEX or CREATE UNIQUE INDEX statement for a table of the main file.")
+          }
+          throw error
+        }
+      })
+    },
+
+    resumeIndexBuild({ name }: { name: string }) {
+      openBuild(() => db.resumeIndexBuild(name))
+    },
+
+    /** Opens the undoing of a build for `stepIndexBuild`. */
+    cancelIndexBuild({ name }: { name: string }) {
+      openBuild(() => db.cancelIndexBuild(name))
+    },
+
+    /** Goes on with the open build for about this long, and at least for one step. */
+    stepIndexBuild({ milliseconds }: { milliseconds: number }) {
+      if (!build) return refuse("No index build is open.")
+      const end = performance.now() + milliseconds
+      try {
+        let done: boolean
+        do done = build.step()
+        while (!done && performance.now() < end)
+        const progress = build.progress()
+        if (done) closeBuild()
+        return { done, progress }
+      } catch (error) {
+        const violation = build.violation()
+        closeBuild()
+        if (violation) refuseDuplicate(violation)
+        throw error
+      }
+    },
+
     graphs({ store }: { store: StoreName }) {
       return inStore("graph", store, (db) =>
         db.listGraphs().map(({ name, nodeCount, edgeCount }) => ({
@@ -581,9 +752,15 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
       )
     },
   }
+
+  return {
+    tools,
+    /** Ends what goes on between calls. */
+    close: closeBuild,
+  }
 }
 
-export type ZovaTools = ReturnType<typeof createZovaTools>
+export type ZovaTools = ReturnType<typeof createZovaTools>["tools"]
 export type ZovaToolArgs<K extends keyof ZovaTools> = Parameters<ZovaTools[K]> extends [infer A] ? A : {}
 export type ZovaCall = <K extends keyof ZovaTools>(
   tool: K,

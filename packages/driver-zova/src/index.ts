@@ -572,7 +572,7 @@ export const zovaDriver: Driver = {
       return conflicted ? "failed" : "open"
     }
 
-    const tools = createZovaTools({
+    const zovaTools = createZovaTools({
       db,
       native: loadZovaNative(),
       path,
@@ -588,7 +588,7 @@ export const zovaDriver: Driver = {
           label: "Zova's own features",
           async run(text) {
             try {
-              return await runZovaTool(tools, text)
+              return await runZovaTool(zovaTools.tools, text)
             } catch (error) {
               throw isDriverError(error) ? error : mapZovaError(error)
             }
@@ -617,6 +617,7 @@ export const zovaDriver: Driver = {
       transaction,
       async close(): Promise<void> {
         closeUnfinished?.()
+        zovaTools.close()
         if (!db.closed) {
           db.close()
         }

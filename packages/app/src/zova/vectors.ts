@@ -1,6 +1,6 @@
 import type { InCollection, StoreName } from "@rowhound/driver-zova"
 import type { ZovaClient } from "./client"
-import type { PageLoader, ToolAction, ToolField } from "./page"
+import { readCount, type PageLoader, type ToolAction, type ToolField } from "./page"
 import { inEachStore } from "./stores"
 
 const PAGE_SIZE = 100
@@ -28,13 +28,6 @@ function readNumbers(text: string): number[] {
     if (!Number.isFinite(value)) throw new Error(`"${word}" is not a number.`)
     return value
   })
-}
-
-/** Reads a whole number that is at least 1. */
-export function readCount(text: string, label: string): number {
-  const value = Number(text)
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`"${label}" must be a whole number from 1.`)
-  return value
 }
 
 export const vectorsPage = (client: ZovaClient): PageLoader =>

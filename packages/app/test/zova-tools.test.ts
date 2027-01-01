@@ -277,6 +277,65 @@ test("graphs are made, drawn, changed and deleted", async () => {
   expect(rows()).toEqual([])
 })
 
+test("a table's changes are kept for a consumer", async () => {
+  await sql("CREATE TABLE t (id INTEGER PRIMARY KEY, x TEXT); INSERT INTO t VALUES (1, 'a'), (2, 'b')")
+  await show("tracking")
+  await act("table-track", { table: "t", keys: "1000" })
+  expect(rows()).toEqual([["t", "0", "0", "None"]])
+  await openRow("t")
+  expect(await act("consumer-add", { consumer: "copy", lagLimit: "-1" })).toBe(
+    '"Most changes behind" must be a whole number from 1.',
+  )
+  await act("consumer-add", { consumer: "copy" })
+  await sql("UPDATE t SET x = NULL WHERE id = 1; DELETE FROM t WHERE id = 2")
+  await tools().reload()
+  expect(rows()).toEqual([["copy", "0", "2", ""]])
+  await openRow("copy")
+  expect(page().lists![0]!.columns).toEqual(["Number", "Change", "Key", "Row"])
+  expect(rows()).toEqual([
+    ["1", "Added or changed", "1", "id: 1, x: NULL"],
+    ["2", "Deleted", "2", ""],
+  ])
+  await act("changes-acknowledge")
+  expect(rows()).toEqual([])
+  await tools().back()
+  await act("tracking-reset")
+  expect(rows()).toEqual([["copy", "2", "0", "Has to start over"]])
+  await openRow("copy")
+  expect(page().warnings!.length).toBe(1)
+  await act("consumer-restart")
+  expect(page().warnings).toEqual([])
+  await act("consumer-remove")
+  expect(rows()).toEqual([])
+  await act("table-untrack")
+  expect(rows()).toEqual([])
+})
+
+test("an index build can be stopped, resumed and cancelled", async () => {
+  await sql(`CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 800000) INSERT INTO t SELECT i, i FROM n`)
+  await show("indexes")
+  expect(await act("index-build", { sql: "SELECT 1" })).toContain("Zova cannot build this")
+  const start = async () => {
+    await tools().start(action("index-build"))
+    const run = tools().submit({ sql: "CREATE INDEX by_x ON t (x)" })
+    while (!tools().view().running?.progress) await Bun.sleep(1)
+    tools().stop()
+    await run
+  }
+  await start()
+  expect(tools().view().message).toBe("Stopped. The build can go on later.")
+  expect(rows()).toEqual([["by_x", "t", "Not finished", "CREATE INDEX by_x ON t (x)"]])
+  await act("index-cancel-by_x")
+  expect(rows()).toEqual([])
+  await start()
+  await act("index-resume-by_x")
+  expect(tools().view().message).toBe("The index by_x is complete.")
+  expect(rows()).toEqual([])
+  await act("index-build", { sql: "CREATE INDEX IF NOT EXISTS by_x ON t (x)" })
+  expect(tools().view().message).toBe("The index exists already.")
+}, 20_000)
+
 test("a form keeps its values after a failure, and says what is missing", async () => {
   await tools().start(action("store-create"))
   await tools().submit({ role: "object", path: " ", name: "x" })

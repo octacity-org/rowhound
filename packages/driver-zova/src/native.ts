@@ -87,6 +87,61 @@ export interface NativeGraphEdge {
   toNodeId: string
 }
 
+/** A value of a changed row. */
+export type TrackedValue = bigint | number | string | Uint8Array | null
+
+export interface NativeTrackingBudgets {
+  keys: number
+  bytes: number
+}
+
+export interface NativeTrackingStatus {
+  id: number
+  /** Missing once the table was dropped. */
+  table?: string | null
+  head: number
+  rowsRetained: number
+  bytesRetained: number
+  budgets: NativeTrackingBudgets
+  /** How many changes of the table failed because of the limits. */
+  refused: number
+  consumers: { name: string; revision: number; lag: number; expiry?: string | null; stale: boolean }[]
+}
+
+export interface NativeTrackingEntry {
+  revision: number
+  key: TrackedValue[]
+  row?: TrackedValue[] | null
+  deleted: boolean
+}
+
+export interface NativeIndexBuildProgress {
+  phase: string
+  runDone: number
+  runTotal: number
+  /** Changes that others made since the build began, which it still has to add. */
+  backlogEntries: number
+  cancelEntries: number
+}
+
+/** An index that is built while others use the table. Closing it keeps what is done. */
+export interface NativeIndexBuild {
+  readonly closed: boolean
+  /** Gives `true` once the index is complete, or once its cancellation is. */
+  step(): boolean
+  progress(): NativeIndexBuildProgress
+  violation(): { at: string; key: string[] } | null
+  close(): void
+}
+
+export interface NativeIndexBuildStatus {
+  name: string
+  table: string
+  targetSql: string
+  state: string
+  unique: boolean
+}
+
 export interface ZovaNativeDatabase {
   readonly closed: boolean
   close(): void
@@ -137,6 +192,37 @@ export interface ZovaNativeDatabase {
     maxDistance: number | null,
     limit: number,
   ): NativeVectorMatch[]
+  trackTable(table: string, budgets: NativeTrackingBudgets): void
+  untrackTable(table: string): void
+  setTrackingBudgets(table: string, budgets: NativeTrackingBudgets): void
+  registerTrackingConsumer(table: string, consumer: string, options?: { lagLimit?: number; leaseMs?: number }): number
+  unregisterTrackingConsumer(table: string, consumer: string): void
+  readTrackingPage(
+    table: string,
+    consumer: string,
+    cursor: Uint8Array | null,
+    options: { limit: number },
+  ): {
+    entries: NativeTrackingEntry[]
+    columns: string[]
+    cursor: Uint8Array
+    ackRevision: number
+    head: number
+    reachedHead: boolean
+  }
+  acknowledgeTracking(table: string, consumer: string, revision: number): void
+  /** Gives `true` while there is more to clean up. */
+  maintainTracking(table: string): boolean
+  resetTracking(table: string): void
+  trackingStatus(table: string): NativeTrackingStatus
+  /** Gives `null` if the index exists and the statement says IF NOT EXISTS. */
+  startIndexBuild(sql: string): NativeIndexBuild | null
+  resumeIndexBuild(name: string): NativeIndexBuild
+  /** The build that this gives undoes the index, and has to be stepped like any other. */
+  cancelIndexBuild(name: string): NativeIndexBuild
+  /** Why the last start failed, if duplicate values were the reason. */
+  takeIndexBuildRefusal(): { at: string; key: string[] } | null
+  indexBuilds(): NativeIndexBuildStatus[]
   listGraphs(): { name: string; nodeCount: bigint; edgeCount: bigint }[]
   createGraph(name: string): void
   deleteGraph(name: string): void

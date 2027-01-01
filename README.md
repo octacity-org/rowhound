@@ -203,6 +203,10 @@ read-only**, which is on by default.
   nearest to numbers that you type or to another vector.
 - **Graphs:** draw a graph, follow its edges from node to node, and add, change or
   delete nodes and edges.
+- **Change tracking:** have Zova note which rows of a table change, and see and
+  acknowledge the changes that each program following the table has not handled.
+- **Index builds:** build an index while others keep changing the table, with a
+  progress count. You can stop a build, resume it later, or cancel it.
 
 ## Known limitations
 

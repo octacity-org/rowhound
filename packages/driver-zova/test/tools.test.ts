@@ -333,3 +333,127 @@ describe("graphs", () => {
     expect(await reader.call("graphs", { store: "default" })).toEqual([])
   })
 })
+
+describe("change tracking", () => {
+  const limits = { keys: 1000, bytes: 1_000_000 }
+
+  test("keeps the changes of a table for its consumers", async () => {
+    const reader = await open({ readOnly: true })
+    withDatabase((db) => db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, x TEXT); CREATE TABLE \"it's\" (x); INSERT INTO t VALUES (1, 'a'), (2, 'b')"))
+    expect(await reader.call("trackedTables", {})).toEqual({ tracked: [], untracked: ["it's", "t"] })
+    const { call } = await open()
+    await call("trackTable", { table: "t", ...limits })
+    expect(await reader.call("trackedTables", {})).toMatchObject({
+      tracked: [{ name: "t", dropped: false, head: 0, budgets: limits, consumers: [] }],
+      untracked: ["it's"],
+    })
+    expect(await failure(call("addConsumer", { table: "t", consumer: "_zova_x" }))).toBe(
+      "The name of a consumer cannot start with _zova_.",
+    )
+    await call("addConsumer", { table: "t", consumer: "copy" })
+    withDatabase((db) => db.exec("UPDATE t SET x = 'z' WHERE id = 1; DELETE FROM t WHERE id = 2; INSERT INTO t VALUES (3, NULL)"))
+
+    const first = await reader.call("changes", { table: "t", consumer: "copy", limit: 2 })
+    expect(first).toMatchObject({
+      columns: ["id", "x"],
+      entries: [
+        { revision: 1, key: [1n], row: [1n, "z"], deleted: false },
+        { revision: 2, key: [2n], deleted: true },
+      ],
+      upTo: 2,
+      head: 3,
+      more: true,
+    })
+    const second = await reader.call("changes", { table: "t", consumer: "copy", limit: 2, after: first.cursor })
+    expect(second).toMatchObject({ entries: [{ revision: 3, row: [3n, null] }], more: false })
+    await call("acknowledge", { table: "t", consumer: "copy", revision: 2 })
+    expect((await reader.call("trackedTables", {})).tracked[0]!.consumers).toMatchObject([{ name: "copy", revision: 2, lag: 1 }])
+
+    await call("setTrackingLimits", { table: "t", keys: 500, bytes: 1_000_000 })
+    await call("cleanUpTracking", { table: "t" })
+    await call("resetTracking", { table: "t" })
+    expect((await reader.call("trackedTables", {})).tracked[0]).toMatchObject({
+      budgets: { keys: 500 },
+      consumers: [{ stale: true }],
+    })
+    await call("removeConsumer", { table: "t", consumer: "copy" })
+    await call("untrackTable", { table: "t" })
+    expect((await reader.call("trackedTables", {})).tracked).toEqual([])
+  })
+
+  test("is listed after a table is renamed or dropped", async () => {
+    const { call } = await open()
+    withDatabase((db) => db.exec("CREATE TABLE a (id INTEGER PRIMARY KEY); CREATE TABLE b (id INTEGER PRIMARY KEY)"))
+    await call("trackTable", { table: "a", ...limits })
+    await call("trackTable", { table: "b", ...limits })
+    withDatabase((db) => db.exec("ALTER TABLE a RENAME TO a2; DROP TABLE b"))
+    const list = async () => (await call("trackedTables", {})).tracked.map(({ name, dropped }) => [name, dropped])
+    expect(await list()).toEqual([["a2", false], ["b", true]])
+    await call("untrackTable", { table: "b" })
+    expect(await list()).toEqual([["a2", false]])
+  })
+})
+
+describe("index builds", () => {
+  const big = () =>
+    withDatabase((db) =>
+      db.exec(`CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000) INSERT INTO t SELECT i, i FROM n`),
+    )
+  function indexes(): string[] {
+    const names: string[] = []
+    withDatabase((db) => {
+      const statement = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE 'by%'")
+      while (statement.step() === "row") names.push(statement.columnText(0))
+      statement.close()
+    })
+    return names
+  }
+
+  test("go on in steps, also in a later session, until the index is there", async () => {
+    big()
+    const first = await open()
+    expect(await first.call("startIndexBuild", { sql: "CREATE INDEX by_x ON t (x)" })).toBe(true)
+    const step = await first.call("stepIndexBuild", { milliseconds: 0 })
+    expect(step).toMatchObject({ done: false, progress: { runTotal: 50000 } })
+    await first.session.close()
+
+    const { call } = await open()
+    expect(await call("indexBuilds", {})).toMatchObject([{ name: "by_x", table: "t", state: "incomplete" }])
+    await call("resumeIndexBuild", { name: "by_x" })
+    while (!(await call("stepIndexBuild", { milliseconds: 100 })).done);
+    expect(await call("indexBuilds", {})).toEqual([])
+    expect(indexes()).toEqual(["by_x"])
+    expect(await call("startIndexBuild", { sql: "CREATE INDEX IF NOT EXISTS by_x ON t (x)" })).toBe(false)
+    expect(await failure(call("stepIndexBuild", { milliseconds: 0 }))).toBe("No index build is open.")
+  })
+
+  test("can be cancelled", async () => {
+    big()
+    const { call } = await open()
+    await call("startIndexBuild", { sql: "CREATE INDEX by_x ON t (x)" })
+    await call("stepIndexBuild", { milliseconds: 0 })
+    await call("cancelIndexBuild", { name: "by_x" })
+    while (!(await call("stepIndexBuild", { milliseconds: 100 })).done);
+    expect(await call("indexBuilds", {})).toEqual([])
+    expect(indexes()).toEqual([])
+  })
+
+  test("name the value that breaks a unique index", async () => {
+    big()
+    const { call } = await open()
+    await call("startIndexBuild", { sql: "CREATE UNIQUE INDEX by_x ON t (x)" })
+    await call("stepIndexBuild", { milliseconds: 0 })
+    withDatabase((db) => db.exec("INSERT INTO t VALUES (60000, 49000)"))
+    const run = async () => {
+      while (!(await call("stepIndexBuild", { milliseconds: 100 })).done);
+    }
+    const reason = "The index cannot be unique: several rows have the value 49000."
+    expect(await failure(run())).toBe(reason)
+    expect(await failure(call("startIndexBuild", { sql: "CREATE UNIQUE INDEX by_x ON t (x)" }))).toBe(reason)
+    expect(await failure(call("startIndexBuild", { sql: "SELECT 1" }))).toBe(
+      "Zova cannot build this. Write one CREATE INDEX or CREATE UNIQUE INDEX statement for a table of the main file.",
+    )
+    expect(indexes()).toEqual([])
+  })
+})

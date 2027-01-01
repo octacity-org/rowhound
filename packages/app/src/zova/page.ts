@@ -79,3 +79,10 @@ export interface ToolPage {
   /** Takes the room that the rest of the page leaves. */
   readonly graph?: { readonly model: DiagramModel; readonly summary: string }
 }
+
+/** Reads a whole number that is at least 1. */
+export function readCount(text: string, label: string): number {
+  const value = Number(text)
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`"${label}" must be a whole number from 1.`)
+  return value
+}
