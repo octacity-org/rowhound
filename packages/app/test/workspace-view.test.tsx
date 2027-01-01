@@ -226,23 +226,23 @@ describe("workspace panes", () => {
 
   test("the grid gets the fetched rows, and one empty row while more can come", async () => {
     await workspace.connect(saved)
-    await run("SELECT 700")
+    await run("SELECT 150")
     const element = findByTestId(root.renderer, "result-grid")!
-    expect(element.customProps.rowCount).toBe(501)
+    expect(element.customProps.rowCount).toBe(101)
     expect(element.customProps.columns).toEqual([
       { key: "0", title: "id", width: 60, align: "end" },
     ])
     expect(root.renderer.elementCalls).toEqual([
       expect.objectContaining({ id: element.id, method: "setRows" }),
     ])
-    expect(text("result-summary")).toMatch(/^500 rows fetched, scroll down for more · \d+ ms$/)
+    expect(text("result-summary")).toMatch(/^100 rows fetched, scroll down for more · \d+ ms$/)
 
     const outcome = workspace.activeTab()!.view().results[0]!.outcome()
     if (outcome.kind !== "rows") throw new Error(outcome.kind)
     await outcome.rows.fetchPage()
     flush()
-    expect(text("result-summary")).toMatch(/^700 rows · /)
-    expect(findByTestId(root.renderer, "result-grid")!.customProps.rowCount).toBe(700)
+    expect(text("result-summary")).toMatch(/^150 rows · /)
+    expect(findByTestId(root.renderer, "result-grid")!.customProps.rowCount).toBe(150)
   })
 
   test("double-clicking a cell opens its whole value", async () => {

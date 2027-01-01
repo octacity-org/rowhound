@@ -3,7 +3,6 @@ import { flush } from "solid-js"
 import { flushMutations, render, type RenderOptions } from "@solo/solid"
 import type { Introspector } from "@rowhound/driver-api"
 import {
-  buildSelectTop100Sql,
   createSchemaTreeController,
   getSchemaContextMenuItems,
   objectKey,
@@ -131,25 +130,18 @@ describe("Schema browser (#21)", () => {
     expect(mock.describe).toHaveBeenLastCalledWith("a.b", "c")
   })
 
-  test("builds quoted select top 100 SQL and provides context menu actions", () => {
-    expect(buildSelectTop100Sql("public", 'user"data')).toBe(
-      'SELECT * FROM "public"."user""data" LIMIT 100;',
-    )
-    expect(buildSelectTop100Sql("main", "orders", (n) => `\`${n}\``)).toBe(
-      "SELECT * FROM `main`.`orders` LIMIT 100;",
-    )
-
-    const onSelectTop100 = vi.fn()
+  test("provides context menu actions", () => {
+    const onOpen = vi.fn()
     const onCopyName = vi.fn()
     const onBackUp = vi.fn()
     const items = getSchemaContextMenuItems(
       { kind: "object", schema: "main", name: "users", objectKind: "table" },
-      { onSelectTop100, onCopyName, onBackUp },
+      { onOpen, onCopyName, onBackUp },
     )
-    expect(items.map((i) => i.label)).toEqual(["Select top 100", "Copy name", "Back up to SQL…"])
+    expect(items.map((i) => i.label)).toEqual(["Open", "Copy name", "Back up to SQL…"])
 
     items[0]?.run()
-    expect(onSelectTop100).toHaveBeenCalledWith('SELECT * FROM "main"."users" LIMIT 100;')
+    expect(onOpen).toHaveBeenCalledWith({ schema: "main", name: "users", kind: "table" })
 
     items[1]?.run()
     expect(onCopyName).toHaveBeenCalledWith("main.users")

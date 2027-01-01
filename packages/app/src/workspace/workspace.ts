@@ -21,11 +21,13 @@ import {
   type ImportOptions,
   type ObjectDetail,
   type ImportProgress,
+  type Column,
   type Driver,
   type DriverError,
   type DriverQueryHandle,
   type DriverSession,
   type ExportFormat,
+  type Row,
   type SshTunnelFactory,
   type WorkerLike,
 } from "@rowhound/driver-api"
@@ -42,6 +44,7 @@ import type { QueryHistoryInput } from "../history"
 import { parsePostgresQueryPlan, type QueryPlan } from "../query-plan"
 import { createResultSet, type ResultLimits, type ResultSet } from "../results/result-set"
 import { describeBusyLock, evaluateQuerySafeguards } from "../safeguards"
+import { tableQuery, type TableRef } from "../schema/table-query"
 import type { TabSessionSnapshot } from "../session-manager"
 import type { ShownError } from "../ui/ErrorDialog"
 
@@ -131,6 +134,15 @@ export interface DiagramView {
     | { kind: "failed"; message: string }
 }
 
+/** What the diagram tells about a table. A part is `null` until it is read. */
+export interface TableFacts {
+  readonly detail: ObjectDetail | null
+  /** Its newest rows. */
+  readonly preview: { readonly columns: readonly Column[]; readonly rows: readonly Row[] } | null
+  readonly rowCount: number | null
+  readonly error: string | null
+}
+
 /** The backup dialog's state. */
 export interface BackupView {
   readonly connectionName: string
@@ -179,6 +191,8 @@ export interface Workspace {
   newTab(): Promise<void>
   /** Runs a generated query in the active tab if it is empty, otherwise in a new one. */
   openQuery(sql: string): Promise<void>
+  /** Shows all rows of a table or view of the active connection, newest first. */
+  openTable(table: TableRef): Promise<void>
   /**
    * Like `openQuery`, but leaves running it to the user. With `saved`, the tab
    * is one of that connection, which connects if needed.
@@ -222,6 +236,8 @@ export interface Workspace {
   /** Shows a schema of the active connection as a diagram. */
   openDiagram(schema?: string): Promise<void>
   closeDiagram(): void
+  /** Reads about a table of the active connection, and calls `show` after each part, until `signal`. */
+  inspectTable(table: TableRef, show: (facts: TableFacts) => void, signal: AbortSignal): Promise<void>
   /** The open view of Zova's own features, which hides the editor, or `null`. */
   zova: Accessor<ZovaView | null>
   /** What the open view does, or `null`. */
@@ -259,6 +275,7 @@ export interface Workspace {
 
 /** A tab with the state its view signal publishes. */
 interface TabRecord extends QueryTab {
+  title: string
   running: boolean
   saving: boolean
   exportedRows: number | null
@@ -272,13 +289,19 @@ interface TabRecord extends QueryTab {
   /** The statement now running, for Cancel. */
   handle: DriverQueryHandle | null
   cancelled: boolean
+  /** The query that Rowhound wrote to open a table in this tab. */
+  tableSql: string | null
   publish(): void
 }
 
 /** How many tables a diagram asks the database about at the same time. */
 const DESCRIBED_AT_ONCE = 20
+const PREVIEW_ROWS = 5
 const CONFIRM_TEXT_LIMIT = 500
 const QUIT_CANCEL_WAIT_MS = 2000
+
+/** A statement without the semicolon at its end. */
+const withoutEnd = (sql: string) => sql.trim().replace(/;$/, "")
 
 /** Extracts the file name from either POSIX or Windows paths. */
 export function fileNameFromPath(filePath: string): string {
@@ -402,11 +425,15 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     publishTabs()
   }
 
-  async function openTab(connection: OpenConnection): Promise<TabRecord> {
+  function unusedTitle(titleFor: (number: number) => string): string {
     const used = new Set(tabs.map((tab) => tab.title))
     let number = 1
-    while (used.has(`Query ${number}`)) number++
-    const title = `Query ${number}`
+    while (used.has(titleFor(number))) number++
+    return titleFor(number)
+  }
+
+  async function openTab(connection: OpenConnection): Promise<TabRecord> {
+    const title = unusedTitle((number) => `Query ${number}`)
     const id = `tab-${++lastTabId}`
 
     let session = await connection.sessions.openTab(id, title)
@@ -450,6 +477,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       openRows: [],
       handle: null,
       cancelled: false,
+      tableSql: null,
       view: () => view(),
       publish() {
         session = connection.sessions.getTab(id) ?? session
@@ -581,6 +609,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     try {
       const handle = await tab.connection.sessions.execute(tab.id, prefix + statement.text, {
         isWrite: explain !== "estimate" && statement.kind !== "read",
+        resumable: withoutEnd(statement.text) === tab.tableSql,
       })
       tab.handle = handle
       if (tab.cancelled) await handle.cancel()
@@ -705,6 +734,49 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   async function openQuery(sql: string): Promise<void> {
     const tab = await placeQuery(sql)
     if (tab) await run(tab, [{ from: 0, to: sql.length, text: sql, kind: "read" }])
+  }
+
+  /** The details of a table, and the query for its rows. */
+  async function describeTable(connection: OpenConnection, table: TableRef, limit?: number) {
+    const { introspect } = await connection.driverConnection.metadata()
+    const detail = await introspect.describe(table.schema, table.name)
+    if (detail.columns.length === 0) throw new Error("This table does not exist any more.")
+    const { quoteIdentifier } = connection.driver.dialect
+    const sql = tableQuery(table, detail, { driverId: connection.saved.driverId, quoteIdentifier }, limit)
+    return { detail, sql }
+  }
+
+  async function openTable(table: TableRef): Promise<void> {
+    if (!active) {
+      setNotice("Connect to a database first")
+      return
+    }
+    const { connection } = active
+    let sql: string
+    try {
+      sql = (await describeTable(connection, table)).sql
+    } catch (error) {
+      showError(`Could not open ${table.name}`, error)
+      return
+    }
+    if (active?.connection !== connection) return
+    let tab = tabs.find((tab) => tab.connection === connection && tab.highlighter.document.text === sql)
+    if (tab) {
+      activate(tab)
+      if (tab.running) return
+    } else {
+      const placed = await placeQuery(sql)
+      if (!placed) return
+      tab = placed
+      tab.title = unusedTitle((number) => (number === 1 ? table.name : `${table.name} ${number}`))
+      connection.sessions.renameTab(tab.id, tab.title)
+      // Nothing was typed here, so there is nothing to save.
+      tab.savedText = sql
+      tab.dirty = false
+      tab.tableSql = withoutEnd(sql)
+      tab.publish()
+    }
+    await run(tab, [{ from: 0, to: sql.length, text: sql, kind: "read" }])
   }
 
   async function exportResult(
@@ -927,6 +999,48 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       update({ status: { kind: "ready", model: buildDiagram(chosen, details) } })
     } catch (error) {
       update({ status: { kind: "failed", message: toDriverError(error).message } })
+    }
+  }
+
+  async function inspectTable(
+    table: TableRef,
+    show: (facts: TableFacts) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!active) return
+    const { connection } = active
+    let facts: TableFacts = { detail: null, preview: null, rowCount: null, error: null }
+    const add = (more: Partial<TableFacts>) => {
+      facts = { ...facts, ...more }
+      if (!signal.aborted) show(facts)
+    }
+    try {
+      const { detail, sql } = await describeTable(connection, table, PREVIEW_ROWS)
+      add({ detail })
+      const { quoteIdentifier } = connection.driver.dialect
+      const name = `${quoteIdentifier(table.schema)}.${quoteIdentifier(table.name)}`
+      // On a session of its own, so that a slow table does not keep the sidebar waiting.
+      await connection.driverConnection.withSession(
+        async (session, stopped) => {
+          const read = async (sql: string, rows: number) => {
+            if (stopped.aborted) throw createDriverError("cancelled", "Stopped")
+            const handle = await session.execute(sql)
+            const cancel = () => void handle.cancel().catch(() => undefined)
+            stopped.addEventListener("abort", cancel)
+            try {
+              return { columns: await handle.columns(), rows: (await handle.fetch(rows)) ?? [] }
+            } finally {
+              stopped.removeEventListener("abort", cancel)
+            }
+          }
+          add({ preview: await read(sql, PREVIEW_ROWS) })
+          const count = (await read(`SELECT count(*) FROM ${name}`, 1)).rows[0]?.[0]
+          add({ rowCount: count?.kind === "integer" ? Number(count.value) : null })
+        },
+        { readOnly: true, signal },
+      )
+    } catch (error) {
+      add({ error: toDriverError(error).message })
     }
   }
 
@@ -1325,6 +1439,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     activate: (tab) => activate(tab as TabRecord),
     newTab,
     openQuery,
+    openTable,
     async editQuery(sql, saved) {
       if (saved) await withConnection(saved, () => placeQuery(sql))
       else if (active) await placeQuery(sql)
@@ -1377,6 +1492,7 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     diagram: diagramView,
     openDiagram,
     closeDiagram: () => showDiagram(null),
+    inspectTable,
     zova: zovaView,
     zovaTools: () => (zova && zovaTools.get(zova)) ?? null,
     openZova,

@@ -31,6 +31,8 @@ export interface TabCloseCheck {
 export interface ExecuteTabOptions {
   params?: unknown[]
   isWrite?: boolean
+  /** The query may run again to read the rest of its rows. */
+  resumable?: boolean
 }
 
 /**
@@ -128,6 +130,10 @@ export class TabSessionManager {
     }
   }
 
+  renameTab(tabId: string, title: string): void {
+    this.requireTab(tabId).title = title
+  }
+
   setCommitMode(tabId: string, mode: CommitMode): void {
     const rec = this.requireTab(tabId)
     rec.commitMode = mode
@@ -145,6 +151,7 @@ export class TabSessionManager {
 
     const params = Array.isArray(paramsOrOptions) ? paramsOrOptions : paramsOrOptions?.params
     const isWrite = Array.isArray(paramsOrOptions) ? undefined : paramsOrOptions?.isWrite
+    const resumable = Array.isArray(paramsOrOptions) ? undefined : paramsOrOptions?.resumable
 
     rec.state = "running"
     rec.lastError = null
@@ -159,7 +166,7 @@ export class TabSessionManager {
       }
 
       const { session } = rec
-      const rawHandle = await session.execute(sql, params)
+      const rawHandle = await session.execute(sql, params, resumable ? { resumable } : undefined)
       // Wrap handle operations so running state (counted per tab), transaction state
       // (including failed), hasUncommittedWrite, and connection-lost transitions reflect actual execution.
       const wrap = <T>(op: () => Promise<T>): Promise<T> => {

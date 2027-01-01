@@ -7,6 +7,7 @@ import {
   type Introspector,
   type ObjectDetail,
 } from "@rowhound/driver-api"
+import type { TableRef } from "./table-query"
 
 export type { DbObject, DbObjectKind, Introspector, ObjectDetail }
 
@@ -51,8 +52,7 @@ export type SchemaContextTarget =
   | { kind: "member"; schema: string; objectName: string; name: string }
 
 export interface SchemaContextMenuCallbacks {
-  quoteIdentifier?: (name: string) => string
-  onSelectTop100?: (sql: string) => void
+  onOpen?: (table: TableRef) => void
   onCopyName?: (name: string) => void
   onBackUp?: (scope: { schema: string; table?: string }) => void
   onDiagram?: (schema: string) => void
@@ -91,32 +91,25 @@ export function defaultQuoteIdentifier(name: string): string {
   return `"${name.replace(/"/g, '""')}"`
 }
 
-export function buildSelectTop100Sql(
-  schema: string,
-  name: string,
-  quoteIdentifier: (id: string) => string = defaultQuoteIdentifier,
-): string {
-  return `SELECT * FROM ${quoteIdentifier(schema)}.${quoteIdentifier(name)} LIMIT 100;`
+/** Whether an object has rows to show. */
+export function hasRows(kind: DbObjectKind): boolean {
+  return kind === "table" || kind === "view" || kind === "materialized-view"
 }
 
 export function getSchemaContextMenuItems(
   target: SchemaContextTarget,
   callbacks: SchemaContextMenuCallbacks = {},
 ): SchemaContextMenuItem[] {
-  const quote = callbacks.quoteIdentifier ?? defaultQuoteIdentifier
   const copy = (text: string) => callbacks.onCopyName?.(text)
 
   if (target.kind === "object") {
     const items: SchemaContextMenuItem[] = []
-    if (
-      target.objectKind === "table" ||
-      target.objectKind === "view" ||
-      target.objectKind === "materialized-view"
-    ) {
+    if (hasRows(target.objectKind)) {
       items.push({
-        id: "schema.selectTop100",
-        label: "Select top 100",
-        run: () => callbacks.onSelectTop100?.(buildSelectTop100Sql(target.schema, target.name, quote)),
+        id: "schema.open",
+        label: "Open",
+        run: () =>
+          callbacks.onOpen?.({ schema: target.schema, name: target.name, kind: target.objectKind }),
       })
     }
     items.push(

@@ -4,8 +4,15 @@ import {
   buildDiagram,
   buildGraph,
   drawDiagram,
+  centreOn,
+  findIn,
   fitViewport,
+  keysOnly,
   layOut,
+  linkAt,
+  linkedTo,
+  linkText,
+  NO_FOCUS,
   tableAt,
   toDiagram,
   zoomAt,
@@ -117,13 +124,90 @@ describe("diagram", () => {
     const positions = layOut(shop)
     const size = { width: 900, height: 600 }
     const theme = getShellTheme("dark")
-    const all = drawDiagram(shop, positions, fitViewport(shop, positions, size), size, "orders", theme)
+    const all = drawDiagram(shop, positions, fitViewport(shop, positions, size), size, { ...NO_FOCUS, table: "orders" }, theme)
     const texts = all.flatMap((command) => (command.op === "text" ? [command.text] : []))
     expect(texts).toContain("geo.places")
     expect(texts).toContain("friend")
     expect(all.filter(({ op }) => op === "path")).toHaveLength(4)
     expect(JSON.stringify(all)).not.toContain("NaN")
-    expect(drawDiagram(shop, positions, { x: 1e5, y: 1e5, zoom: 1 }, size, null, theme)).toEqual([])
+    expect(all.filter((command) => command.op === "text" && command.text === "PK")).toHaveLength(4)
+    expect(drawDiagram(shop, positions, { x: 1e5, y: 1e5, zoom: 1 }, size, NO_FOCUS, theme)).toEqual([])
+  })
+})
+
+describe("exploring", () => {
+  const positions = layOut(shop)
+  const size = { width: 1200, height: 800 }
+  const theme = getShellTheme("dark")
+  const view = fitViewport(shop, positions, size)
+  const draw = (focus: Partial<typeof NO_FOCUS>) =>
+    drawDiagram(shop, positions, view, size, { ...NO_FOCUS, ...focus }, theme)
+  const colourOf = (commands: ReturnType<typeof draw>, text: string) => {
+    const found = commands.find((command) => command.op === "text" && command.text === text)
+    return found?.op === "text" ? found.color : undefined
+  }
+
+  test("fades the tables that the chosen one is not linked to", () => {
+    expect(colourOf(draw({}), "logs")).toBe(theme.text)
+    const chosen = draw({ table: "orders" })
+    expect(colourOf(chosen, "orders")).toBe(theme.text)
+    expect(colourOf(chosen, "customers")).toBe(theme.text)
+    expect(colourOf(chosen, "logs")).not.toBe(theme.text)
+    expect(colourOf(chosen, "profiles")).not.toBe(theme.text)
+  })
+
+  test("finds the link at a point, and shows what it joins", () => {
+    const link = shop.links[0]!
+    const y = positions.orders!.y + 28 + 1.5 * 20 + 2
+    expect(linkAt(shop, positions, { x: positions.orders!.x - 2, y }, 6)).toBe(link)
+    expect(linkAt(shop, positions, { x: positions.orders!.x - 2, y: y + 400 }, 6)).toBeNull()
+    expect(linkText(link)).toBe("orders.customer → customers.id")
+    expect(linkText({ ...link, fromColumns: ["a", "b"], toColumns: [] })).toBe("orders (a, b) → customers")
+    expect(colourOf(draw({ hovered: link }), "orders.customer → customers.id")).toBe(theme.text)
+    // Pointing at a link fades nothing; choosing it does.
+    expect(colourOf(draw({ hovered: link }), "logs")).toBe(theme.text)
+    expect(colourOf(draw({ link }), "logs")).not.toBe(theme.text)
+  })
+
+  test("finds tables before columns, whatever their case", () => {
+    expect(findIn(shop, " CUSTOMER ")).toEqual([
+      { table: "customers", column: null },
+      { table: "orders", column: "customer" },
+      { table: "profiles", column: "customer" },
+    ])
+    expect(findIn(shop, " ")).toEqual([])
+  })
+
+  test("shows a place in the middle, large enough to read", () => {
+    const centred = centreOn({ x: 0, y: 0, zoom: 0.2 }, size, { x: 500, y: 300 })
+    expect(toDiagram(centred, { x: 600, y: 400 })).toEqual({ x: 500, y: 300 })
+    expect(centred.zoom).toBe(0.8)
+    expect(centreOn({ x: 0, y: 0, zoom: 1.5 }, size, { x: 0, y: 0 }).zoom).toBe(1.5)
+  })
+
+  test("leaves out the tables that one is not linked to", () => {
+    const near = linkedTo(shop, "orders")
+    expect(near.tables.map(({ name }) => name)).toEqual(["orders", "customers", "geo.places"])
+    expect(near.links).toHaveLength(3)
+  })
+
+  test("leaves out the columns that no link or key needs", () => {
+    const model = buildDiagram(
+      "s",
+      new Map([
+        ["a", table(["id", "code", "note"])],
+        ["b", table(["id", "a", "note"], [link("a", "a", { referencedColumns: ["code"] })])],
+      ]),
+    )
+    const keys = keysOnly(model)
+    expect(keys.tables.map(({ columns }) => columns.map(({ name }) => name))).toEqual([["id", "code"], ["id", "a"]])
+    expect(keys.tables[0]!.height).toBeLessThan(model.tables[0]!.height)
+    expect(keys.links).toEqual(model.links)
+  })
+
+  test("knows each table's own schema and name", () => {
+    expect(shop.tables.map(({ source }) => source)).toContainEqual({ schema: "geo", name: "places" })
+    expect(shop.tables[0]!.source).toEqual({ schema: "public", name: "orders" })
   })
 })
 
@@ -135,7 +219,7 @@ test("draws a graph with arrows from the types of its edges", () => {
   ])
   const size = { width: 800, height: 600 }
   const positions = layOut(graph)
-  const drawn = drawDiagram(graph, positions, fitViewport(graph, positions, size), size, null, getShellTheme("dark"))
+  const drawn = drawDiagram(graph, positions, fitViewport(graph, positions, size), size, NO_FOCUS, getShellTheme("dark"))
   const count = (op: string) => drawn.filter((command) => command.op === op).length
   // An arrowhead has two lines, and there are no signs for numbers of rows.
   expect([count("path"), count("line"), count("circle")]).toEqual([2, 4, 0])

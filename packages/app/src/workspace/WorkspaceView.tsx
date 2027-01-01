@@ -564,8 +564,7 @@ export function SchemaPane(props: PaneProps) {
         {(connection) => (
           <SchemaBrowser
             controller={connection.schema}
-            quoteIdentifier={connection.driver.dialect.quoteIdentifier}
-            onSelectTop100={(sql) => void props.workspace.openQuery(sql)}
+            onOpen={(table) => void props.workspace.openTable(table)}
             onBackUp={(scope) => props.workspace.openBackup(scope)}
             onDiagram={(schema) => void props.workspace.openDiagram(schema)}
             onGenerate={

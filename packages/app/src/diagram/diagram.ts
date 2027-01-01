@@ -1,6 +1,6 @@
 import type { CanvasCommand } from "@solo/solid"
 import type { ObjectDetail } from "@rowhound/driver-api"
-import { MONO_FONT, type ShellTheme } from "../shell/theme"
+import { MONO_FONT, mixColours, type ShellTheme } from "../shell/theme"
 
 export interface DiagramColumn {
   readonly name: string
@@ -14,6 +14,8 @@ export interface DiagramTable {
   /** For a table of another schema, only the columns that a link needs. */
   readonly columns: readonly DiagramColumn[]
   readonly external: boolean
+  /** Where the table is, or `null` for a node of a graph. */
+  readonly source: { readonly schema: string; readonly name: string } | null
   readonly width: number
   readonly height: number
 }
@@ -62,11 +64,16 @@ const TABLE_GAP = 28
 const GROUP_GAP = 60
 const MIN_ZOOM = 0.1
 const MAX_ZOOM = 2
+const READABLE_ZOOM = 0.8
+/** How much of its colour something keeps that the chosen table or link has nothing to do with. */
+const FADED = 0.3
+/** How many straight parts stand for a curve when looking for the link at a point. */
+const CURVE_PARTS = 24
 
 const shorten = (text: string, length: number) =>
   text.length > length ? `${text.slice(0, length - 1)}…` : text
 
-function sized(name: string, columns: readonly DiagramColumn[], external: boolean): DiagramTable {
+function sized({ name, columns, external, source }: Omit<DiagramTable, "width" | "height">): DiagramTable {
   const longest = (texts: string[], most: number) =>
     Math.max(0, ...texts.map((text) => Math.min(text.length, most)))
   const names = longest(columns.map((column) => column.name), MAX_NAME)
@@ -77,6 +84,7 @@ function sized(name: string, columns: readonly DiagramColumn[], external: boolea
     name,
     columns,
     external,
+    source,
     width: Math.ceil(Math.max(140, row, title)),
     height: TITLE_HEIGHT + columns.length * ROW_HEIGHT + (columns.length > 0 ? 6 : 0),
   }
@@ -84,7 +92,7 @@ function sized(name: string, columns: readonly DiagramColumn[], external: boolea
 
 export function buildDiagram(schema: string, details: ReadonlyMap<string, ObjectDetail>): DiagramModel {
   const links: DiagramLink[] = []
-  const external = new Map<string, Set<string>>()
+  const external = new Map<string, { columns: Set<string>; source: DiagramTable["source"] }>()
   const sameColumns = (a: readonly string[], b: readonly string[]) =>
     a.length === b.length && a.every((name) => b.includes(name))
 
@@ -99,8 +107,9 @@ export function buildDiagram(schema: string, details: ReadonlyMap<string, Object
         : (target?.constraints.find(({ kind }) => kind === "primary-key")?.columns ?? [])
       const to = elsewhere ? `${key.referencedSchema}.${key.referencedTable}` : key.referencedTable
       if (!target) {
-        const known = external.get(to) ?? new Set<string>()
-        toColumns.forEach((column) => known.add(column))
+        const source = { schema: key.referencedSchema ?? schema, name: key.referencedTable }
+        const known = external.get(to) ?? { columns: new Set<string>(), source }
+        toColumns.forEach((column) => known.columns.add(column))
         external.set(to, known)
       }
       links.push({
@@ -125,9 +134,9 @@ export function buildDiagram(schema: string, details: ReadonlyMap<string, Object
       new Set(constraints.filter((key) => key.kind === kind).flatMap((key) => key.columns))
     const primary = inKey("primary-key")
     const foreign = inKey("foreign-key")
-    return sized(
+    return sized({
       name,
-      columns.map((column) => ({
+      columns: columns.map((column) => ({
         name: column.name,
         type: column.type,
         key:
@@ -137,11 +146,13 @@ export function buildDiagram(schema: string, details: ReadonlyMap<string, Object
               ? "foreign"
               : null,
       })),
-      false,
-    )
+      external: false,
+      source: { schema, name },
+    })
   })
-  for (const [name, columns] of external) {
-    tables.push(sized(name, [...columns].map((column) => ({ name: column, type: "", key: null })), true))
+  for (const [name, { columns, source }] of external) {
+    const needed = [...columns].map((column) => ({ name: column, type: "", key: null }))
+    tables.push(sized({ name, columns: needed, external: true, source }))
   }
   return { tables, links }
 }
@@ -155,14 +166,15 @@ export function buildGraph(
   for (const { from, type } of edges) types.get(from)!.add(type)
   return {
     tables: nodes.map(({ id, kind }) =>
-      sized(
-        id,
-        [
+      sized({
+        name: id,
+        columns: [
           { name: "", type: kind, key: null },
           ...[...types.get(id)!].map((type) => ({ name: type, type: "→", key: null })),
         ],
-        false,
-      ),
+        external: false,
+        source: null,
+      }),
     ),
     links: edges.map(({ from, type, to }) => ({
       from,
@@ -174,6 +186,65 @@ export function buildGraph(
       arrow: true,
     })),
   }
+}
+
+/** The diagram without the columns that are in no key and that no link needs. */
+export function keysOnly({ tables, links }: DiagramModel): DiagramModel {
+  const needed = new Set(
+    links.flatMap(({ to, toColumns }) => toColumns.map((column) => JSON.stringify([to, column]))),
+  )
+  return {
+    tables: tables.map((table) =>
+      sized({
+        ...table,
+        columns: table.columns.filter(
+          ({ name, key }) => key !== null || needed.has(JSON.stringify([table.name, name])),
+        ),
+      }),
+    ),
+    links,
+  }
+}
+
+/** The names of a table and those it is linked to. */
+function namesNear(links: readonly DiagramLink[], table: string): Set<string> {
+  const near = links.filter(({ from, to }) => from === table || to === table)
+  return new Set([table, ...near.flatMap(({ from, to }) => [from, to])])
+}
+
+/** The diagram of one table and those it is linked to. */
+export function linkedTo({ tables, links }: DiagramModel, table: string): DiagramModel {
+  const near = namesNear(links, table)
+  return {
+    tables: tables.filter(({ name }) => near.has(name)),
+    links: links.filter(({ from, to }) => near.has(from) && near.has(to)),
+  }
+}
+
+export interface DiagramPlace {
+  readonly table: string
+  /** `null` for the table itself. */
+  readonly column: string | null
+}
+
+/** The tables and then the columns whose names contain `text`. */
+export function findIn({ tables }: DiagramModel, text: string): DiagramPlace[] {
+  const wanted = text.trim().toLowerCase()
+  if (wanted === "") return []
+  const matches = (name: string) => name.toLowerCase().includes(wanted)
+  return [
+    ...tables.filter(({ name }) => matches(name)).map(({ name }) => ({ table: name, column: null })),
+    ...tables.flatMap(({ name, columns }) =>
+      columns.filter((column) => matches(column.name)).map((column) => ({ table: name, column: column.name })),
+    ),
+  ]
+}
+
+/** What a link joins, such as "orders.customer → customers.id". */
+export function linkText({ from, fromColumns, to, toColumns }: DiagramLink): string {
+  const end = (table: string, columns: readonly string[]) =>
+    columns.length === 0 ? table : columns.length === 1 ? `${table}.${columns[0]}` : `${table} (${columns.join(", ")})`
+  return `${end(from, fromColumns)} → ${end(to, toColumns)}`
 }
 
 /** The tables that links join, directly or through others. */
@@ -346,6 +417,16 @@ export function zoomAt(view: Viewport, at: Point, factor: number): Viewport {
   }
 }
 
+/** Puts a point of the diagram in the middle of the pane, and zooms in where text is too small. */
+export function centreOn(
+  view: Viewport,
+  size: { width: number; height: number },
+  at: Point,
+): Viewport {
+  const zoom = Math.max(view.zoom, READABLE_ZOOM)
+  return { x: at.x - size.width / 2 / zoom, y: at.y - size.height / 2 / zoom, zoom }
+}
+
 export const toDiagram = (view: Viewport, at: Point): Point => ({
   x: view.x + at.x / view.zoom,
   y: view.y + at.y / view.zoom,
@@ -360,10 +441,106 @@ export function tableAt({ tables }: DiagramModel, positions: Positions, at: Poin
   return found?.name ?? null
 }
 
-function anchorY(table: DiagramTable, top: number, columns: readonly string[]): number {
-  const row = table.columns.findIndex(({ name }) => name === columns[0])
+/** The middle of a column's row, or of the title without one. */
+export function anchorY(table: DiagramTable, top: number, column: string | null | undefined): number {
+  const row = table.columns.findIndex(({ name }) => name === column)
   return row < 0 ? top + TITLE_HEIGHT / 2 : top + TITLE_HEIGHT + (row + 0.5) * ROW_HEIGHT + 2
 }
+
+/** A link's line: from (`x1`, `y1`) to (`x2`, `y2`), leaving each table on a side (-1 is the left). */
+interface Curve {
+  readonly x1: number
+  readonly y1: number
+  readonly x2: number
+  readonly y2: number
+  readonly fromSide: number
+  readonly toSide: number
+  readonly bend: number
+}
+
+function curveOf(
+  link: DiagramLink,
+  tables: ReadonlyMap<string, DiagramTable>,
+  positions: Positions,
+): Curve {
+  const from = tables.get(link.from)!
+  const to = tables.get(link.to)!
+  const a = positions[link.from]!
+  const b = positions[link.to]!
+  const toTheLeft = b.x + to.width + 24 <= a.x
+  const toTheRight = b.x >= a.x + from.width + 24
+  // Tables above each other are linked around their right sides.
+  const fromSide = toTheLeft ? -1 : 1
+  const toSide = toTheRight ? -1 : 1
+  const x1 = fromSide < 0 ? a.x : a.x + from.width
+  const x2 = toSide < 0 ? b.x : b.x + to.width
+  return {
+    x1,
+    y1: anchorY(from, a.y, link.fromColumns[0]),
+    x2,
+    y2: anchorY(to, b.y, link.toColumns[0]),
+    fromSide,
+    toSide,
+    bend: Math.max(36, Math.abs(x2 - x1) * (toTheLeft || toTheRight ? 0.5 : 0.25)),
+  }
+}
+
+/** The point of a curve at `t`, from 0 at its start to 1 at its end. */
+function pointOn({ x1, y1, x2, y2, fromSide, toSide, bend }: Curve, t: number): Point {
+  const a = (1 - t) ** 3
+  const b = 3 * (1 - t) ** 2 * t
+  const c = 3 * (1 - t) * t ** 2
+  const d = t ** 3
+  return {
+    x: a * x1 + b * (x1 + fromSide * bend) + c * (x2 + toSide * bend) + d * x2,
+    y: (a + b) * y1 + (c + d) * y2,
+  }
+}
+
+function distanceToPart(at: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const length = dx * dx + dy * dy
+  const t = length === 0 ? 0 : Math.min(1, Math.max(0, ((at.x - a.x) * dx + (at.y - a.y) * dy) / length))
+  return Math.hypot(at.x - a.x - t * dx, at.y - a.y - t * dy)
+}
+
+/** The link closest to a point of the diagram, at most `reach` away. */
+export function linkAt(
+  { tables, links }: DiagramModel,
+  positions: Positions,
+  at: Point,
+  reach: number,
+): DiagramLink | null {
+  const byName = new Map(tables.map((table) => [table.name, table]))
+  let closest: DiagramLink | null = null
+  for (const link of links) {
+    const curve = curveOf(link, byName, positions)
+    let previous = pointOn(curve, 0)
+    for (let part = 1; part <= CURVE_PARTS; part++) {
+      const next = pointOn(curve, part / CURVE_PARTS)
+      const distance = distanceToPart(at, previous, next)
+      if (distance <= reach) {
+        reach = distance
+        closest = link
+      }
+      previous = next
+    }
+  }
+  return closest
+}
+
+/** What stands out in the drawing. */
+export interface DiagramFocus {
+  readonly table: string | null
+  /** A column of `table`. */
+  readonly column: string | null
+  readonly link: DiagramLink | null
+  /** The link under the pointer, which fades nothing. */
+  readonly hovered: DiagramLink | null
+}
+
+export const NO_FOCUS: DiagramFocus = { table: null, column: null, link: null, hovered: null }
 
 /** The drawing of the part that the pane shows, in the pane's pixels. */
 export function drawDiagram(
@@ -371,7 +548,7 @@ export function drawDiagram(
   positions: Positions,
   view: Viewport,
   size: { width: number; height: number },
-  selected: string | null,
+  focus: DiagramFocus,
   theme: ShellTheme,
 ): CanvasCommand[] {
   const commands: CanvasCommand[] = []
@@ -382,27 +559,38 @@ export function drawDiagram(
   const visible = (left: number, top: number, right: number, bottom: number) =>
     right >= 0 && bottom >= 0 && left <= size.width && top <= size.height
 
-  const isSelected = (link: DiagramLink) => link.from === selected || link.to === selected
-  // The selected table's links go over the others.
-  for (const link of [...model.links].sort((a, b) => Number(isSelected(a)) - Number(isSelected(b)))) {
-    const from = tables.get(link.from)!
-    const to = tables.get(link.to)!
-    const a = positions[link.from]!
-    const b = positions[link.to]!
-    const toTheLeft = b.x + to.width + 24 <= a.x
-    const toTheRight = b.x >= a.x + from.width + 24
-    // Tables above each other are linked around their right sides.
-    const fromSide = toTheLeft ? -1 : 1
-    const toSide = toTheRight ? -1 : 1
-    const x1 = sx(fromSide < 0 ? a.x : a.x + from.width)
-    const x2 = sx(toSide < 0 ? b.x : b.x + to.width)
-    const y1 = sy(anchorY(from, a.y, link.fromColumns))
-    const y2 = sy(anchorY(to, b.y, link.toColumns))
-    const bend = Math.max(36 * zoom, Math.abs(x2 - x1) * (toTheLeft || toTheRight ? 0.5 : 0.25))
+  const named = focus.hovered ?? focus.link
+  const isLit = (link: DiagramLink) =>
+    link === named || (focus.table !== null && (link.from === focus.table || link.to === focus.table))
+  const clear = focus.link
+    ? new Set([focus.link.from, focus.link.to])
+    : focus.table !== null
+      ? namesNear(model.links, focus.table)
+      : null
+  const faint = (colour: string) => mixColours(colour, theme.bg, FADED)
+  const keep = (colour: string) => colour
+  const marked = new Set<string>()
+  const mark = (table: string, columns: readonly string[]) =>
+    columns.forEach((column) => marked.add(JSON.stringify([table, column])))
+  if (named) {
+    mark(named.from, named.fromColumns)
+    mark(named.to, named.toColumns)
+  }
+  if (focus.table !== null && focus.column !== null) mark(focus.table, [focus.column])
+
+  // Lit links go over the others.
+  for (const link of [...model.links].sort((a, b) => Number(isLit(a)) - Number(isLit(b)))) {
+    const curve = curveOf(link, tables, positions)
+    const { fromSide, toSide } = curve
+    const x1 = sx(curve.x1)
+    const x2 = sx(curve.x2)
+    const y1 = sy(curve.y1)
+    const y2 = sy(curve.y2)
+    const bend = curve.bend * zoom
     const reach = bend + 1
     if (!visible(Math.min(x1, x2) - reach, Math.min(y1, y2), Math.max(x1, x2) + reach, Math.max(y1, y2))) continue
-    const stroke = isSelected(link) ? theme.accentText : theme.textFaint
-    const lineWidth = isSelected(link) ? 2 : 1
+    const stroke = isLit(link) ? theme.accentText : clear ? faint(theme.textFaint) : theme.textFaint
+    const lineWidth = isLit(link) ? 2 : 1
     const n = (value: number) => value.toFixed(1)
     commands.push({
       op: "path",
@@ -413,22 +601,22 @@ export function drawDiagram(
     if (zoom < 0.3) continue
     const line = (xa: number, ya: number, xb: number, yb: number) =>
       commands.push({ op: "line", x1: xa, y1: ya, x2: xb, y2: yb, stroke, lineWidth })
-    const mark = 5 * zoom
+    const half = 5 * zoom
     const out = 10 * zoom
     if (link.arrow) {
-      line(x2 + toSide * out, y2 - mark, x2, y2)
-      line(x2 + toSide * out, y2 + mark, x2, y2)
+      line(x2 + toSide * out, y2 - half, x2, y2)
+      line(x2 + toSide * out, y2 + half, x2, y2)
       continue
     }
     // The usual signs: a crow's foot for many rows, a bar for one, a circle for none.
-    if (link.single) line(x1 + (fromSide * out) / 2, y1 - mark, x1 + (fromSide * out) / 2, y1 + mark)
+    if (link.single) line(x1 + (fromSide * out) / 2, y1 - half, x1 + (fromSide * out) / 2, y1 + half)
     else {
-      line(x1 + fromSide * out, y1, x1, y1 - mark)
-      line(x1 + fromSide * out, y1, x1, y1 + mark)
+      line(x1 + fromSide * out, y1, x1, y1 - half)
+      line(x1 + fromSide * out, y1, x1, y1 + half)
     }
     if (link.optional) {
       commands.push({ op: "circle", cx: x2 + toSide * out, cy: y2, r: 4 * zoom, fill: theme.bg, stroke, lineWidth })
-    } else line(x2 + (toSide * out) / 2, y2 - mark, x2 + (toSide * out) / 2, y2 + mark)
+    } else line(x2 + (toSide * out) / 2, y2 - half, x2 + (toSide * out) / 2, y2 + half)
   }
 
   for (const table of model.tables) {
@@ -439,9 +627,10 @@ export function drawDiagram(
     const height = table.height * zoom
     if (!visible(left, top, left + width, top + height)) continue
     const fontSize = FONT_SIZE * zoom
-    const chosen = table.name === selected
+    const chosen = table.name === focus.table
+    const shade = clear && !clear.has(table.name) ? faint : keep
     commands.push(
-      { op: "rect", x: left, y: top, width, height, radius: 6 * zoom, fill: theme.raisedBg },
+      { op: "rect", x: left, y: top, width, height, radius: 6 * zoom, fill: shade(theme.raisedBg) },
       {
         op: "rect",
         x: left,
@@ -449,7 +638,7 @@ export function drawDiagram(
         width,
         height: TITLE_HEIGHT * zoom,
         radius: 6 * zoom,
-        fill: table.external ? theme.hoverBg : theme.selectedBg,
+        fill: shade(table.external ? theme.hoverBg : theme.selectedBg),
       },
       {
         op: "rect",
@@ -458,7 +647,7 @@ export function drawDiagram(
         width,
         height,
         radius: 6 * zoom,
-        stroke: chosen ? theme.accentText : theme.inputBorder,
+        stroke: chosen ? theme.accentText : shade(theme.inputBorder),
         lineWidth: chosen ? 2 : 1,
       },
     )
@@ -470,7 +659,7 @@ export function drawDiagram(
         x: at,
         y: middle,
         text: value,
-        color,
+        color: shade(color),
         fontSize,
         fontFamily: MONO_FONT,
         baseline: "middle",
@@ -486,6 +675,18 @@ export function drawDiagram(
     table.columns.forEach((column, at) => {
       const middle = top + (TITLE_HEIGHT + (at + 0.5) * ROW_HEIGHT + 2) * zoom
       if (middle < -ROW_HEIGHT || middle > size.height + ROW_HEIGHT) return
+      if (marked.has(JSON.stringify([table.name, column.name]))) {
+        const inset = 2 * zoom
+        commands.push({
+          op: "rect",
+          x: left + inset,
+          y: middle - (ROW_HEIGHT / 2) * zoom,
+          width: width - 2 * inset,
+          height: ROW_HEIGHT * zoom,
+          radius: 3 * zoom,
+          fill: mixColours(theme.accent, theme.raisedBg, 0.3),
+        })
+      }
       if (column.key) {
         const primary = column.key === "primary"
         text(left + 5 * zoom, middle, primary ? "PK" : "FK", primary ? theme.accentText : theme.textMuted, {
@@ -497,5 +698,37 @@ export function drawDiagram(
       text(left + width - PADDING * zoom, middle, shorten(column.type, MAX_TYPE), theme.textMuted, { align: "end" })
     })
   }
+  if (named) commands.push(...linkLabel(named, curveOf(named, tables, positions), sx, sy, size, theme))
   return commands
+}
+
+/** A link's name over its middle, kept inside the pane. */
+function linkLabel(
+  link: DiagramLink,
+  curve: Curve,
+  sx: (x: number) => number,
+  sy: (y: number) => number,
+  size: { width: number; height: number },
+  theme: ShellTheme,
+): CanvasCommand[] {
+  const text = linkText(link)
+  const middle = pointOn(curve, 0.5)
+  const width = text.length * CHARACTER + 2 * PADDING
+  const height = 24
+  const inside = (value: number, most: number) => Math.max(4, Math.min(value, most - 4))
+  const x = inside(sx(middle.x) - width / 2, size.width - width)
+  const y = inside(sy(middle.y) - height / 2, size.height - height)
+  return [
+    { op: "rect", x, y, width, height, radius: 5, fill: theme.raisedBg, stroke: theme.accentText, lineWidth: 1 },
+    {
+      op: "text",
+      x: x + PADDING,
+      y: y + height / 2,
+      text,
+      color: theme.text,
+      fontSize: FONT_SIZE,
+      fontFamily: MONO_FONT,
+      baseline: "middle",
+    },
+  ]
 }

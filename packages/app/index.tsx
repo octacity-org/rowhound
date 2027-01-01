@@ -22,7 +22,6 @@ import { createSshPrompts, promptingSshTunnel } from "./src/connections/ssh-prom
 import { SshPromptDialog } from "./src/connections/SshPromptDialog"
 import { createConnectionStore, type SavedConnection } from "./src/connections/store"
 import { openQueryHistory, type QueryHistoryStore } from "./src/history"
-import { buildSelectTop100Sql } from "./src/schema/schema-tree"
 import { SettingsDialog } from "./src/settings/SettingsDialog"
 import {
   createSettingsStore,
@@ -229,11 +228,8 @@ function RowhoundApp() {
             <DiagramPane
               diagram={workspace.diagram()!}
               onSchema={(schema) => void workspace.openDiagram(schema)}
-              onSelectTop100={(table) => {
-                const quote = workspace.activeTab()!.connection.driver.dialect.quoteIdentifier
-                const sql = buildSelectTop100Sql(workspace.diagram()!.schema, table, quote)
-                void workspace.openQuery(sql)
-              }}
+              onOpen={(table) => void workspace.openTable(table)}
+              inspect={workspace.inspectTable}
               onClose={workspace.closeDiagram}
               theme={theme}
             />

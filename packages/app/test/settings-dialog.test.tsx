@@ -9,7 +9,7 @@ describe("SettingsDialog", () => {
     mountApp(() => (
       <SettingsDialog
         open={open}
-        settings={{ maxResultRows: 1234, maxResultMegabytes: 8 }}
+        settings={{ rowsPerPage: 75, maxResultRows: 1234, maxResultMegabytes: 8 }}
         onSave={() => {}}
         onClose={() => {}}
         theme={() => getShellTheme("dark")}
@@ -20,6 +20,7 @@ describe("SettingsDialog", () => {
     const root = mount(true)
     const { renderer } = root
     try {
+      expect(findByTestId(renderer, "settings-rows-per-page")!.customProps.value).toBe("75")
       expect(findByTestId(renderer, "settings-max-rows")!.customProps.value).toBe("1234")
       expect(findByTestId(renderer, "settings-max-megabytes")!.customProps.value).toBe("8")
       expect(subtreeText(renderer, renderer.elements.get(renderer.rootId!)!)).toContain("Save")

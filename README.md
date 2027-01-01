@@ -113,6 +113,14 @@ your SSH config, keys, agent and jump hosts work as they do in a terminal. What
 appears in a Rowhound dialog. If you accept a new server, its key is saved in
 your `known_hosts` file. A server whose key has changed is always refused.
 
+## Open a table
+
+Double-click a table in the sidebar or in an ER diagram to see its rows, newest
+first. Rowhound loads 100 rows, and 100 more each time you scroll to the end;
+**Settings → Rows to load at a time** changes that for all results. Newest means
+the latest creation time if the table has one, otherwise another time or the
+highest key. The query is in the tab, so you can change it.
+
 ## Right-click menus
 
 Right-click a saved connection to connect, disconnect, edit, duplicate or delete
@@ -153,7 +161,16 @@ Read-only connections cannot import.
 them. You can also right-click a schema in the sidebar and choose **Show
 diagram**. Rowhound places the tables, and you can drag them elsewhere. Drag the
 background or scroll to move around, and hold Cmd or Ctrl while scrolling to
-zoom. Click a table to highlight its links.
+zoom.
+
+- Click a table to see its row count, newest rows, columns, indexes and rules in
+  the panel. Tables it is not linked to fade. Click a linked table in the panel
+  to go there.
+- Double-click a table to open it.
+- Point at a link to see which columns it joins.
+- Press Cmd+F (Ctrl+F on Windows and Linux) to find a table or column.
+- **Only linked tables** hides the others, and **Keys only** hides the columns
+  that are not part of a key.
 
 At the ends of a link, a crow's foot means many rows, a bar means one, and a
 circle means that the link can be empty. The diagram is only for viewing: it

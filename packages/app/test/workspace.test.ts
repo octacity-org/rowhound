@@ -24,7 +24,7 @@ import type { SavedConnection } from "../src/connections/store"
 import { findDriverSyntaxError } from "../src/editor/syntax-error"
 import type { QueryHistoryInput } from "../src/history"
 import { DEFAULT_RESULT_LIMITS, type ResultLimits } from "../src/results/result-set"
-import { createWorkspace, type AskOptions, type Workspace } from "../src/workspace/workspace"
+import { createWorkspace, type AskOptions, type TableFacts, type Workspace } from "../src/workspace/workspace"
 
 const duckdbWorkerUrl = new URL("../../driver-duckdb/src/worker.ts", import.meta.url).href
 const sqliteWorkerUrl = new URL("../../driver-sqlite/src/worker.ts", import.meta.url).href
@@ -251,7 +251,7 @@ describe("running statements", () => {
     const outcome = (await running)[0]!.outcome()
     if (outcome.kind !== "rows") throw new Error(outcome.kind)
     await outcome.rows.fetchPage()
-    expect(outcome.rows.view()).toMatchObject({ rowCount: 500, state: "closed" })
+    expect(outcome.rows.view()).toMatchObject({ rowCount: 100, state: "closed" })
   })
 
   test("a later statement closes an unfinished result, which keeps its rows", async () => {
@@ -264,23 +264,24 @@ describe("running statements", () => {
     const outcome = results[1]!.outcome()
     if (outcome.kind !== "rows") throw new Error(outcome.kind)
     await outcome.rows.fetchPage()
-    expect(outcome.rows.view()).toMatchObject({ rowCount: 500, state: "closed", error: null })
+    expect(outcome.rows.view()).toMatchObject({ rowCount: 100, state: "closed", error: null })
   })
 
   test("a run uses the result limits set at that time", async () => {
     await workspace.connect(saved())
     const many =
       "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) SELECT x FROM n"
-    resultLimits = { rows: 100, bytes: 1e6 }
+    resultLimits = { rows: 70, bytes: 1e6, page: 50 }
     const limited = (await run(many))[0]!.outcome()
     if (limited.kind !== "rows") throw new Error(limited.kind)
+    await limited.rows.fetchPage()
     await limited.rows.fetchPage()
     resultLimits = DEFAULT_RESULT_LIMITS
     const full = (await run(many))[0]!.outcome()
     if (full.kind !== "rows") throw new Error(full.kind)
-    expect(limited.rows.view()).toMatchObject({ rowCount: 100, state: "row-limit" })
-    expect(limited.rows.limits.rows).toBe(100)
-    expect(full.rows.view()).toMatchObject({ rowCount: 500, state: "partial" })
+    expect(limited.rows.view()).toMatchObject({ rowCount: 70, state: "row-limit" })
+    expect(limited.rows.limits.rows).toBe(70)
+    expect(full.rows.view()).toMatchObject({ rowCount: 100, state: "partial" })
   })
 
   test("says when cancelling lost an open transaction", async () => {
@@ -305,6 +306,68 @@ describe("running statements", () => {
     await workspace.openQuery("SELECT 2;")
     expect(workspace.tabs().length).toBe(2)
     expect(workspace.activeTab()!.highlighter.document.text).toBe("SELECT 2;")
+  })
+})
+
+describe("opening a table", () => {
+  const table = { schema: "main", name: "t", kind: "table" } as const
+
+  test("shows its newest rows first in the empty tab, which takes its name", async () => {
+    await workspace.connect(saved())
+    await workspace.openTable(table)
+    const tab = workspace.activeTab()!
+    expect(workspace.tabs().length).toBe(1)
+    expect(tab.title).toBe("t")
+    expect(tab.view()).toMatchObject({ dirty: false, session: { title: "t" } })
+    const outcome = tab.view().results[0]!.outcome()
+    expect(outcome.kind === "rows" && outcome.rows.rows.map(([id]) => id)).toEqual([
+      { kind: "integer", value: 2 },
+      { kind: "integer", value: 1 },
+    ])
+  })
+
+  test("does not keep others from writing while rows are left", async () => {
+    const db = new Database(join(dir, "test.sqlite"))
+    try {
+      db.run("WITH RECURSIVE n(x) AS (SELECT 3 UNION ALL SELECT x + 1 FROM n WHERE x < 250) INSERT INTO t SELECT x, 'n' FROM n")
+      await workspace.connect(saved())
+      await workspace.openTable(table)
+      const outcome = workspace.activeTab()!.view().results[0]!.outcome()
+      if (outcome.kind !== "rows") throw new Error(outcome.kind)
+      expect(outcome.rows.view()).toMatchObject({ rowCount: 100, state: "partial" })
+      await Bun.sleep(700)
+      db.run("PRAGMA busy_timeout = 0")
+      db.run("INSERT INTO t VALUES (1000, 'new')")
+      expect(await outcome.rows.fetchPage()).toMatchObject({ rowCount: 200, state: "partial", error: null })
+      expect(outcome.rows.rows[100]![0]).toEqual({ kind: "integer", value: 150 })
+    } finally {
+      db.close()
+    }
+  })
+
+  test("again shows the same tab with fresh rows, but not one that was edited", async () => {
+    await workspace.connect(saved())
+    await workspace.openTable(table)
+    const first = workspace.activeTab()!
+    await workspace.openQuery("INSERT INTO t VALUES (3, 'c')")
+    await workspace.openDiagram()
+    await workspace.openTable(table)
+    expect(workspace.diagram()).toBeNull()
+    expect(workspace.activeTab()).toBe(first)
+    const outcome = first.view().results[0]!.outcome()
+    expect(outcome.kind === "rows" && outcome.rows.view().rowCount).toBe(3)
+    first.highlighter.edit([{ start: 0, end: 0, text: "-- mine\n" }])
+    await workspace.openTable(table)
+    expect(workspace.tabs().map((tab) => tab.title)).toEqual(["t", "Query 1", "t 2"])
+  })
+
+  test("says what went wrong", async () => {
+    await workspace.openTable(table)
+    expect(workspace.notice()).toBe("Connect to a database first")
+    await workspace.connect(saved())
+    await workspace.openTable({ ...table, schema: "nope" })
+    expect(workspace.error()?.title).toBe("Could not open t")
+    expect(workspace.tabs().map((tab) => tab.title)).toEqual(["Query 1"])
   })
 })
 
@@ -1097,6 +1160,37 @@ describe("generating data", () => {
 })
 
 describe("the diagram", () => {
+  test("reads a table's details, newest rows and row count", async () => {
+    await workspace.connect(saved())
+    await workspace.openDiagram()
+    const seen: TableFacts[] = []
+    await workspace.inspectTable({ schema: "main", name: "t", kind: "table" }, (facts) => seen.push(facts), new AbortController().signal)
+    expect(seen.at(-1)).toMatchObject({ rowCount: 2, error: null, detail: { columns: [{ name: "id" }, { name: "name" }] } })
+    expect(seen.at(-1)!.preview!.rows[0]).toEqual([{ kind: "integer", value: 2 }, { kind: "null" }])
+    // Each part shows as soon as it is there.
+    expect(seen.map(({ detail, preview, rowCount }) => [detail, preview, rowCount].map((part) => part !== null))).toEqual([
+      [true, false, false],
+      [true, true, false],
+      [true, true, true],
+    ])
+    await workspace.inspectTable({ schema: "nope", name: "t", kind: "table" }, (facts) => seen.push(facts), new AbortController().signal)
+    expect(seen.at(-1)!.error).toContain("nope")
+  })
+
+  test("stops reading about a table that is no longer shown", async () => {
+    const db = new Database(join(dir, "test.sqlite"))
+    db.run("CREATE VIEW slow AS WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n")
+    db.close()
+    await workspace.connect(saved())
+    const controller = new AbortController()
+    const seen: TableFacts[] = []
+    const reading = workspace.inspectTable({ schema: "main", name: "slow", kind: "view" }, (facts) => seen.push(facts), controller.signal)
+    while (!seen.at(-1)?.preview) await Bun.sleep(10)
+    controller.abort()
+    await reading
+    expect(seen.at(-1)).toMatchObject({ rowCount: null, error: null })
+  })
+
   test("shows the tables of a schema until something else needs the editor", async () => {
     await workspace.openDiagram()
     expect(workspace.notice()).toBe("Connect to a database first")

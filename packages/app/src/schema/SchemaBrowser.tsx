@@ -12,17 +12,19 @@ import { IconButton, Notice, ONE_LINE, SectionHeading } from "../ui/controls"
 import { Icon, type IconName } from "../ui/Icon"
 import {
   getSchemaContextMenuItems,
+  hasRows,
   objectKey,
   type DbObjectKind,
   type SchemaContextTarget,
   type SchemaTreeController,
 } from "./schema-tree"
+import type { TableRef } from "./table-query"
 
 export interface SchemaBrowserProps {
   theme: Accessor<ShellTheme>
   controller: SchemaTreeController
-  quoteIdentifier?: (name: string) => string
-  onSelectTop100?: (sql: string) => void
+  /** Shows the rows of a table or view. */
+  onOpen?: (table: TableRef) => void
   onCopyName?: (name: string) => void
   onBackUp?: (scope: { schema: string; table?: string }) => void
   onDiagram?: (schema: string) => void
@@ -43,13 +45,19 @@ function TreeRow(props: {
   open: boolean
   indent: number
   onToggle: () => void
+  /** A double click. */
+  onOpen?: () => void
   onMenu: (event: EventPayload) => void
 }) {
   return (
     <Button
       testId={props.testId}
       tabIndex={0}
-      onClick={() => props.onToggle()}
+      onClick={(event) => {
+        // Both clicks of a double click toggle, which leaves the row as it was.
+        props.onToggle()
+        if (event.clickCount === 2) props.onOpen?.()
+      }}
       onMouseDown={(event) => {
         if (event.button === 2) props.onMenu(event)
       }}
@@ -89,8 +97,9 @@ function TreeRow(props: {
 }
 
 /** A column, index or constraint: a name with its details at the right. */
-function MemberRow(props: {
+export function MemberRow(props: {
   theme: Accessor<ShellTheme>
+  indent?: number
   icon: IconName
   accent?: boolean
   label: string
@@ -105,7 +114,7 @@ function MemberRow(props: {
         height: 22,
         flexShrink: 0,
         gap: 6,
-        paddingLeft: 38,
+        paddingLeft: props.indent ?? 38,
         paddingRight: 8,
       }}
     >
@@ -150,8 +159,7 @@ export function SchemaBrowser(props: SchemaBrowserProps) {
 
   const openMenu = (target: SchemaContextTarget, event: EventPayload) => {
     const items = getSchemaContextMenuItems(target, {
-      quoteIdentifier: props.quoteIdentifier,
-      onSelectTop100: props.onSelectTop100,
+      onOpen: props.onOpen,
       onCopyName: copyName,
       onBackUp: props.onBackUp,
       onDiagram: props.onDiagram,
@@ -221,6 +229,11 @@ export function SchemaBrowser(props: SchemaBrowserProps) {
                           open={objExpanded()}
                           indent={14}
                           onToggle={() => void props.controller.toggleObject(schema, obj.name)}
+                          onOpen={() => {
+                            if (hasRows(obj.kind)) {
+                              props.onOpen?.({ schema, name: obj.name, kind: obj.kind })
+                            }
+                          }}
                           onMenu={(event) =>
                             openMenu(
                               { kind: "object", schema, name: obj.name, objectKind: obj.kind },

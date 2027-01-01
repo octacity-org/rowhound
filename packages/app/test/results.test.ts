@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createDriverError, type Column, type Row } from "@rowhound/driver-api"
 import { columnWidths, displayCell, rowsAsCsv } from "../src/results/cells"
-import { createResultSet, PAGE_SIZE, type ResultSet } from "../src/results/result-set"
+import { createResultSet, DEFAULT_RESULT_LIMITS, type ResultLimits, type ResultSet } from "../src/results/result-set"
 
 const COLUMNS: Column[] = [
   { name: "id", type: "INTEGER" },
@@ -12,6 +12,9 @@ const row = (id: number): Row => [
   { kind: "integer", value: id },
   { kind: "text", value: `n${id}` },
 ]
+
+const resultOf = (query: Parameters<typeof createResultSet>[1], limits: Partial<ResultLimits> = {}) =>
+  createResultSet(COLUMNS, query, { ...DEFAULT_RESULT_LIMITS, page: 500, ...limits })
 
 /** A query of `total` rows that counts its fetches. */
 function fakeQuery(total: number) {
@@ -46,9 +49,9 @@ async function scrollToEnd(result: ResultSet) {
 describe("result set (#24)", () => {
   test("fetches one page per request and nothing ahead", async () => {
     const query = fakeQuery(1200)
-    const result = createResultSet(COLUMNS, query)
+    const result = resultOf(query)
     await Promise.all([result.fetchPage(), result.fetchPage()])
-    expect(query.requests).toEqual([PAGE_SIZE])
+    expect(query.requests).toEqual([500])
     expect(result.view()).toMatchObject({ rowCount: 500, state: "partial" })
 
     await scrollToEnd(result)
@@ -58,14 +61,23 @@ describe("result set (#24)", () => {
 
   test("fills a short page, which finds the end of the result", async () => {
     const query = fakeQuery(3)
-    const result = createResultSet(COLUMNS, query)
+    const result = resultOf(query)
     await result.fetchPage()
     expect(result.view()).toMatchObject({ rowCount: 3, state: "complete" })
     expect(query.requests).toEqual([500, 497])
   })
 
+  test("fetches 100 rows at a time unless told otherwise", async () => {
+    const query = fakeQuery(1200)
+    const result = createResultSet(COLUMNS, query)
+    await result.fetchPage()
+    await result.fetchPage()
+    expect(query.requests).toEqual([100, 100])
+    expect(result.firstPage()).toHaveLength(100)
+  })
+
   test("gives a grid the pages already fetched, then each new page", async () => {
-    const result = createResultSet(COLUMNS, fakeQuery(501))
+    const result = resultOf(fakeQuery(501))
     await result.fetchPage()
     const grid = fakeGrid()
     result.attachGrid(grid)
@@ -78,17 +90,17 @@ describe("result set (#24)", () => {
   })
 
   test("stops at the row limit and at the size limit", async () => {
-    const byRows = createResultSet(COLUMNS, fakeQuery(5000), { rows: 700, bytes: 1e9 })
+    const byRows = resultOf(fakeQuery(5000), { rows: 700, bytes: 1e9 })
     await scrollToEnd(byRows)
     expect(byRows.view()).toMatchObject({ rowCount: 700, state: "row-limit" })
 
-    const bySize = createResultSet(COLUMNS, fakeQuery(5000), { rows: 1e6, bytes: 5000 })
+    const bySize = resultOf(fakeQuery(5000), { rows: 1e6, bytes: 5000 })
     await scrollToEnd(bySize)
     expect(bySize.view()).toMatchObject({ rowCount: 1000, state: "size-limit" })
   })
 
   test("a result with exactly the row limit is complete, not cut off", async () => {
-    const result = createResultSet(COLUMNS, fakeQuery(500), { rows: 500, bytes: 1e9 })
+    const result = resultOf(fakeQuery(500), { rows: 500, bytes: 1e9 })
     await scrollToEnd(result)
     expect(result.view()).toMatchObject({ rowCount: 500, state: "complete" })
   })
@@ -96,7 +108,7 @@ describe("result set (#24)", () => {
   test("a closed result keeps its rows, fetches no more and ignores a late page", async () => {
     let deliver!: (rows: Row[]) => void
     let first = true
-    const result = createResultSet(COLUMNS, {
+    const result = resultOf({
       fetch: async (max) => {
         if (first) {
           first = false
@@ -116,7 +128,7 @@ describe("result set (#24)", () => {
 
   test("keeps the rows and reports the error when a later page fails", async () => {
     let calls = 0
-    const result = createResultSet(COLUMNS, {
+    const result = resultOf({
       fetch: async (max) => {
         if (calls++ > 0) throw createDriverError("other", "disk I/O error")
         return Array.from({ length: max }, (_, i) => row(i))
@@ -130,7 +142,7 @@ describe("result set (#24)", () => {
 
   test("the driver closing the cursor for a later statement closes the result", async () => {
     let calls = 0
-    const result = createResultSet(COLUMNS, {
+    const result = resultOf({
       fetch: async (max) => {
         if (calls++ > 0) throw createDriverError("cancelled", "Result closed")
         return Array.from({ length: max }, (_, i) => row(i))
@@ -142,7 +154,7 @@ describe("result set (#24)", () => {
   })
 
   test("hands over its rows for an export, and then fetches no more itself", async () => {
-    const partial = createResultSet(COLUMNS, fakeQuery(1200))
+    const partial = resultOf(fakeQuery(1200))
     await partial.fetchPage()
     const taken = await partial.takeForExport()
     expect(taken).toMatchObject({ columns: COLUMNS, complete: false })
@@ -151,7 +163,7 @@ describe("result set (#24)", () => {
     // The rest of the rows went into the first export.
     await expect(partial.takeForExport()).rejects.toThrow("Run the query again")
 
-    const complete = createResultSet(COLUMNS, fakeQuery(3))
+    const complete = resultOf(fakeQuery(3))
     await complete.fetchPage()
     for (let i = 0; i < 2; i++) {
       expect(await complete.takeForExport()).toMatchObject({ complete: true })
@@ -161,7 +173,7 @@ describe("result set (#24)", () => {
 
   test("an export of a result cut off at the row limit misses no row", async () => {
     const query = fakeQuery(5000)
-    const result = createResultSet(COLUMNS, query, { rows: 700, bytes: 1e9 })
+    const result = resultOf(query, { rows: 700, bytes: 1e9 })
     await scrollToEnd(result)
     const { rows, complete } = await result.takeForExport()
     const next = await query.fetch(1)

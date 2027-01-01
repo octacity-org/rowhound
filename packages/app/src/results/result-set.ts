@@ -11,15 +11,19 @@ import {
 import type { DataGridController } from "@solo/solid"
 import { displayCell } from "./cells"
 
-export const PAGE_SIZE = 500
-
 export interface ResultLimits {
+  /** Rows fetched at a time. */
+  page: number
   rows: number
   /** UTF-8 bytes of cell text, which the grid keeps in native memory. */
   bytes: number
 }
 
-export const DEFAULT_RESULT_LIMITS: ResultLimits = { rows: 200_000, bytes: 64 * 1024 * 1024 }
+export const DEFAULT_RESULT_LIMITS: ResultLimits = {
+  page: 100,
+  rows: 200_000,
+  bytes: 64 * 1024 * 1024,
+}
 
 export type ResultState =
   /** The query has more rows, or may have. */
@@ -109,7 +113,7 @@ export function createResultSet(
     }
     // A driver may return fewer rows than asked for before the end, so ask
     // until the page is full or the driver says there is nothing left.
-    let missing = Math.min(PAGE_SIZE, limits.rows - rows.length)
+    let missing = Math.min(limits.page, limits.rows - rows.length)
     while (missing > 0) {
       const page = await query.fetch(missing)
       if (state !== "partial") return
@@ -144,7 +148,7 @@ export function createResultSet(
     rows,
     limits,
     view,
-    firstPage: () => format(rows.slice(0, PAGE_SIZE)),
+    firstPage: () => format(rows.slice(0, limits.page)),
     fetchPage() {
       if (state !== "partial") return Promise.resolve(current)
       fetching ??= runFetch().finally(() => {
@@ -154,8 +158,8 @@ export function createResultSet(
     },
     attachGrid(next) {
       grid = next
-      for (let start = 0; start < rows.length; start += PAGE_SIZE) {
-        next.setRows(start, format(rows.slice(start, start + PAGE_SIZE)))
+      for (let start = 0; start < rows.length; start += limits.page) {
+        next.setRows(start, format(rows.slice(start, start + limits.page)))
       }
     },
     close() {

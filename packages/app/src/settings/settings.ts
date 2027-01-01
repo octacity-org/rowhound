@@ -7,6 +7,8 @@ export const SETTINGS_SCHEMA_VERSION = 1
 const BYTES_PER_MEGABYTE = 1024 * 1024
 
 export interface Settings {
+  /** How many rows a result fetches at first, and each time the user scrolls to its end. */
+  rowsPerPage: number
   /** A result stops fetching at this many rows … */
   maxResultRows: number
   /** … or once its cell text takes this much memory, whichever comes first. */
@@ -14,12 +16,14 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  rowsPerPage: DEFAULT_RESULT_LIMITS.page,
   maxResultRows: DEFAULT_RESULT_LIMITS.rows,
   maxResultMegabytes: DEFAULT_RESULT_LIMITS.bytes / BYTES_PER_MEGABYTE,
 }
 
 export function resultLimits(settings: Settings): ResultLimits {
   return {
+    page: settings.rowsPerPage,
     rows: settings.maxResultRows,
     bytes: settings.maxResultMegabytes * BYTES_PER_MEGABYTE,
   }
@@ -74,6 +78,7 @@ export function createSettingsStore(options: { configDir?: string } = {}): Setti
       return value
     }
     return {
+      rowsPerPage: limit("rowsPerPage"),
       maxResultRows: limit("maxResultRows"),
       maxResultMegabytes: limit("maxResultMegabytes"),
     }
