@@ -1,6 +1,7 @@
 import { createSignal, For, Show, type Accessor } from "solid-js"
 import { Button, Dialog, Select, Text, View } from "@solo/solid"
 import { MONO_FONT, soloTheme, type ShellTheme } from "../shell/theme"
+import { DiagramCanvas } from "../diagram/DiagramPane"
 import { ActionButton, Field, IconButton, Notice, ONE_LINE, TextField } from "../ui/controls"
 import type { ToolAction, ToolField, ToolList, ToolPage, ToolRow } from "./page"
 import { ZOVA_SECTIONS, type ZovaToolsController, type ZovaView } from "./tools"
@@ -364,6 +365,12 @@ function Page(props: ZovaPaneProps & { page: ToolPage }) {
           style={{ width: "100%", height: 420, flexShrink: 0 }}
         />
       </Show>
+      {/* Keyed, so another graph starts with its own layout. */}
+      <Show when={props.page.graph} keyed>
+        {(graph: NonNullable<ToolPage["graph"]>) => (
+          <DiagramCanvas model={graph.model} summary={graph.summary} theme={props.theme} />
+        )}
+      </Show>
     </>
   )
 }
@@ -468,7 +475,8 @@ export function ZovaPane(props: ZovaPaneProps) {
             minHeight: 0,
             gap: 14,
             padding: 16,
-            overflowY: "scroll",
+            // The wheel moves a graph instead.
+            overflowY: props.view.page?.graph ? "hidden" : "scroll",
           }}
         >
           <Show when={!props.view.canWrite}>

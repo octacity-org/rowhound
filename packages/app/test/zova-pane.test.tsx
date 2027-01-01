@@ -1,5 +1,6 @@
 import { expect, test } from "vitest"
 import { getShellTheme } from "../src/shell/theme"
+import { buildGraph } from "../src/diagram/diagram"
 import { ZovaPane } from "../src/zova/ZovaPane"
 import type { ZovaView } from "../src/zova/tools"
 import { findByTestId, mountApp, subtreeText } from "./test-renderer"
@@ -85,4 +86,11 @@ test("shows text and images", () => {
   const previews = ["zova-text", "zova-image"]
   expect(shown({ page: { title: "Note", text: "hello" } }, previews).found).toEqual(["zova-text"])
   expect(shown({ page: { title: "Dot", image: "/tmp/dot.png" } }, previews).found).toEqual(["zova-image"])
+})
+
+test("shows a graph with what is in it", () => {
+  const model = buildGraph([{ id: "a", kind: "person" }], [])
+  const { text, found } = shown({ page: { title: "People", graph: { model, summary: "1 of 9 nodes" } } }, ["diagram-canvas"])
+  expect(text).toContain("1 of 9 nodes")
+  expect(found).toEqual(["diagram-canvas"])
 })

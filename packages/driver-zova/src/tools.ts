@@ -1,7 +1,14 @@
 import { closeSync, existsSync, openSync, readSync, rmSync, writeSync } from "node:fs"
 import { resolve } from "node:path"
 import { createDriverError, replaceFile } from "@rowhound/driver-api"
-import type { StoreRole, ZovaNativeBinding, ZovaNativeDatabase } from "./native.ts"
+import type {
+  NativeVectorValues,
+  StoreRole,
+  VectorElementType,
+  VectorMetric,
+  ZovaNativeBinding,
+  ZovaNativeDatabase,
+} from "./native.ts"
 
 /** The name that a session's `extras` has these tools under. */
 export const ZOVA_TOOLS = "zovaTools"
@@ -34,6 +41,24 @@ export interface KeyValueEntry {
   readonly start: Uint8Array
 }
 
+/** Where a vector collection is. */
+export interface InCollection {
+  readonly store: StoreName
+  readonly collection: string
+}
+
+/** Where a graph is. */
+export interface InGraph {
+  readonly store: StoreName
+  readonly graph: string
+}
+
+export interface GraphEdge {
+  readonly from: string
+  readonly type: string
+  readonly to: string
+}
+
 /** How much of a file is in memory while it becomes an object, or the other way round. */
 const COPY_BYTES = 1024 * 1024
 /** How much of each value a list shows. */
@@ -56,6 +81,37 @@ const CONTENT_TABLE: Record<StoreRole, string> = {
   vector: "_zova_vector_collections",
   graph: "_zova_graphs",
 }
+
+/** TypeScript does not know this class yet. */
+const Float16: new (source: readonly number[] | ArrayBufferLike, offset?: number, length?: number) => ArrayLike<number> & {
+  readonly buffer: ArrayBuffer
+} = (globalThis as any).Float16Array
+
+/** How many digits a number of each type has at most. */
+const DIGITS: Record<VectorElementType, number> = { f32: 7, f16: 4, i8: 3 }
+
+function toElements(values: readonly number[], type: VectorElementType): NativeVectorValues {
+  if (!values.every(Number.isFinite)) refuse("A vector has only numbers.")
+  if (type === "f32") return new Float32Array(values)
+  if (type === "f16") return new Uint16Array(new Float16(values).buffer)
+  if (values.some((value) => !Number.isInteger(value) || value < -128 || value > 127)) {
+    refuse("This collection holds whole numbers from -128 to 127.")
+  }
+  return new Int8Array(values)
+}
+
+function fromElements(values: NativeVectorValues, type: VectorElementType): number[] {
+  const numbers = type === "f16" ? new Float16(values.buffer, values.byteOffset, values.length) : values
+  return Array.from(numbers, (value) => Number(value.toPrecision(DIGITS[type])))
+}
+
+function checkGraphName(what: string, name: string) {
+  if (!/^[\w.:-]{1,128}$/.test(name)) {
+    refuse(`The ${what} has only the letters A–Z and a–z, digits, and . _ : -, unlike "${name}".`)
+  }
+}
+
+const quote = (text: string) => `'${text.replaceAll("'", "''")}'`
 
 const toBytes = (hex: string) => new Uint8Array(Buffer.from(hex, "hex"))
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
@@ -150,6 +206,14 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
   /** One row more than a page tells whether there is another page. */
   function page<T>(rows: T[], limit: number): { rows: T[]; more: boolean } {
     return { rows: rows.slice(0, limit), more: rows.length > limit }
+  }
+
+  function elementsFor(db: ZovaNativeDatabase, collection: string, values: readonly number[]): NativeVectorValues {
+    const { dimensions, elementType } = db.vectorCollectionInfo(collection)
+    if (values.length !== dimensions) {
+      refuse(`The vectors of this collection have ${dimensions} numbers, not ${values.length}.`)
+    }
+    return toElements(values, elementType)
   }
 
   const checkNewFile = (file: string) => {
@@ -343,6 +407,178 @@ export function createZovaTools({ db, native, path, readOnly, query }: ToolConte
     clearNamespace({ namespace }: { namespace: string }) {
       mustWrite()
       db.kvClearNamespace(toBytes(namespace))
+    },
+
+    collections({ store }: { store: StoreName }) {
+      return inStore("vector", store, (db) =>
+        db.listVectorCollections().map(({ vectorCount, ...rest }) => ({ ...rest, count: number(vectorCount) })),
+      )
+    },
+
+    createCollection({
+      store,
+      collection,
+      ...options
+    }: InCollection & { dimensions: number; metric: VectorMetric; elementType: VectorElementType }) {
+      mustWrite()
+      inStore("vector", store, (db) => db.createVectorCollection(collection, options))
+    },
+
+    deleteCollection({ store, collection }: InCollection) {
+      mustWrite()
+      inStore("vector", store, (db) => db.deleteVectorCollection(collection))
+    },
+
+    vectors({ store, collection, after = "", limit }: InCollection & { after?: string; limit: number }) {
+      return inStore("vector", store, (_, schema) => {
+        if (!hasTable(schema, "_zova_vectors")) return { ids: [] as string[], more: false }
+        const { rows, more } = page(
+          query(
+            `SELECT vector_id FROM ${schema}._zova_vectors WHERE vector_id > ${quote(after)} AND collection_key =
+               (SELECT collection_key FROM ${schema}._zova_vector_collections WHERE name = ${quote(collection)})
+             ORDER BY vector_id LIMIT ${limit + 1}`,
+          ),
+          limit,
+        )
+        return { ids: rows.map(({ vector_id }) => vector_id as string), more }
+      })
+    },
+
+    /** A vector's numbers, or `null` if there is none with this id. */
+    vector({ store, collection, id }: InCollection & { id: string }): number[] | null {
+      return inStore("vector", store, (db) => {
+        if (!db.hasVector(collection, id)) return null
+        return fromElements(db.getVector(collection, id).values, db.vectorCollectionInfo(collection).elementType)
+      })
+    },
+
+    putVector({ store, collection, id, values }: InCollection & { id: string; values: number[] }) {
+      mustWrite()
+      inStore("vector", store, (db) => db.putVector(collection, id, elementsFor(db, collection, values)))
+    },
+
+    deleteVector({ store, collection, id }: InCollection & { id: string }) {
+      mustWrite()
+      inStore("vector", store, (db) => db.deleteVector(collection, id))
+    },
+
+    /** The vectors that are nearest to `values`, or to the vector `near`, which is left out. */
+    searchVectors({
+      store,
+      collection,
+      limit,
+      maxDistance = null,
+      ...wanted
+    }: InCollection & { limit: number; maxDistance?: number | null } & ({ values: number[] } | { near: string })) {
+      return inStore("vector", store, (db) =>
+        "near" in wanted
+          ? db.searchVectorsById(collection, wanted.near, null, maxDistance, limit)
+          : db.searchVectors(collection, elementsFor(db, collection, wanted.values), null, maxDistance, limit),
+      )
+    },
+
+    graphs({ store }: { store: StoreName }) {
+      return inStore("graph", store, (db) =>
+        db.listGraphs().map(({ name, nodeCount, edgeCount }) => ({
+          name,
+          nodes: number(nodeCount),
+          edges: number(edgeCount),
+        })),
+      )
+    },
+
+    createGraph({ store, graph }: InGraph) {
+      mustWrite()
+      checkGraphName("name of a graph", graph)
+      inStore("graph", store, (db) => db.createGraph(graph))
+    },
+
+    deleteGraph({ store, graph }: InGraph) {
+      mustWrite()
+      inStore("graph", store, (db) => db.deleteGraph(graph))
+    },
+
+    nodes({ store, graph, after = "", limit }: InGraph & { after?: string; limit: number }) {
+      return inStore("graph", store, (_, schema) => {
+        const { rows, more } = page(
+          query(
+            `SELECT node_id, kind FROM ${schema}._zova_graph_nodes WHERE node_id > ${quote(after)} AND graph_key =
+               (SELECT graph_key FROM ${schema}._zova_graphs WHERE name = ${quote(graph)})
+             ORDER BY node_id LIMIT ${limit + 1}`,
+          ),
+          limit,
+        )
+        return { nodes: rows.map(({ node_id, kind }) => ({ id: node_id as string, kind: kind as string })), more }
+      })
+    },
+
+    /** A node with up to `limit` edges in each direction, or `null` if there is none with this id. */
+    node({ store, graph, node, limit }: InGraph & { node: string; limit: number }) {
+      return inStore("graph", store, (db) => {
+        if (!db.hasGraphNode(graph, node)) return null
+        const { kind, targetType, targetNamespace, targetRef } = db.getGraphNode(graph, node)
+        const near = (direction: "outgoing" | "incoming") =>
+          db
+            .graphNeighbors({ graphName: graph, nodeId: node, direction, limit })
+            .map(({ nodeId, kind, edgeType }) => ({ node: nodeId, kind, type: edgeType }))
+        return {
+          kind,
+          targetType,
+          targetNamespace,
+          targetRef,
+          outgoing: near("outgoing"),
+          incoming: near("incoming"),
+        }
+      })
+    },
+
+    /** The first nodes of a graph, and the edges between them. */
+    graph({ store, graph, nodes: nodeLimit, edges: edgeLimit }: InGraph & { nodes: number; edges: number }) {
+      return inStore("graph", store, (db) => {
+        const scan = db.graphScan({ graphName: graph, nodeLimit, edgeLimit })
+        const ids = new Map(scan.nodes.map(({ nodeKey, nodeId }) => [nodeKey, nodeId]))
+        const edges = scan.edges.flatMap(({ sourceNodeKey, edgeType, targetNodeKey }): GraphEdge[] => {
+          const from = ids.get(sourceNodeKey)
+          const to = ids.get(targetNodeKey)
+          return from === undefined || to === undefined ? [] : [{ from, type: edgeType, to }]
+        })
+        return {
+          nodes: scan.nodes.map(({ nodeId, kind }) => ({ id: nodeId, kind })),
+          edges,
+          more: scan.hasMoreNodes || scan.hasMoreEdges,
+        }
+      })
+    },
+
+    putNode({
+      store,
+      graph,
+      node,
+      ...rest
+    }: InGraph & { node: string; kind: string; targetType: string; targetNamespace?: string; targetRef?: string }) {
+      mustWrite()
+      checkGraphName("kind of a node", rest.kind)
+      inStore("graph", store, (db) => db.putGraphNode({ graphName: graph, nodeId: node, ...rest }))
+    },
+
+    deleteNode({ store, graph, node }: InGraph & { node: string }) {
+      mustWrite()
+      inStore("graph", store, (db) => db.deleteGraphNode(graph, node))
+    },
+
+    putEdge({ store, graph, from, type, to }: InGraph & GraphEdge) {
+      mustWrite()
+      checkGraphName("type of an edge", type)
+      inStore("graph", store, (db) =>
+        db.putGraphEdge({ graphName: graph, fromNodeId: from, edgeType: type, toNodeId: to }),
+      )
+    },
+
+    deleteEdge({ store, graph, from, type, to }: InGraph & GraphEdge) {
+      mustWrite()
+      inStore("graph", store, (db) =>
+        db.deleteGraphEdge({ graphName: graph, fromNodeId: from, edgeType: type, toNodeId: to }),
+      )
     },
   }
 }

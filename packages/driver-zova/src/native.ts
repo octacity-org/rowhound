@@ -53,6 +53,40 @@ export interface NativeObjectWriter {
   close(): void
 }
 
+export type VectorMetric = "cosine" | "l2" | "dot"
+export type VectorElementType = "f32" | "f16" | "i8"
+/** 16-bit floats come as the bits of each. */
+export type NativeVectorValues = Float32Array | Uint16Array | Int8Array
+
+export interface NativeVectorCollection {
+  name: string
+  dimensions: number
+  metric: VectorMetric
+  elementType: VectorElementType
+  vectorCount: bigint
+}
+
+export interface NativeVectorMatch {
+  id: string
+  distance: number
+}
+
+export interface NativeGraphNode {
+  graphName: string
+  nodeId: string
+  kind: string
+  targetType: string
+  targetNamespace?: string
+  targetRef?: string
+}
+
+export interface NativeGraphEdge {
+  graphName: string
+  fromNodeId: string
+  edgeType: string
+  toNodeId: string
+}
+
 export interface ZovaNativeDatabase {
   readonly closed: boolean
   close(): void
@@ -77,6 +111,54 @@ export interface ZovaNativeDatabase {
   kvPut(namespace: Uint8Array, key: Uint8Array, value: Uint8Array): void
   kvDelete(namespace: Uint8Array, key: Uint8Array): void
   kvClearNamespace(namespace: Uint8Array): void
+  listVectorCollections(): NativeVectorCollection[]
+  vectorCollectionInfo(name: string): NativeVectorCollection
+  createVectorCollection(
+    name: string,
+    options: { dimensions: number; metric: VectorMetric; elementType: VectorElementType },
+  ): void
+  deleteVectorCollection(name: string): void
+  hasVector(collection: string, id: string): boolean
+  getVector(collection: string, id: string): { id: string; values: NativeVectorValues }
+  putVector(collection: string, id: string, values: NativeVectorValues): void
+  deleteVector(collection: string, id: string): void
+  searchVectors(
+    collection: string,
+    query: NativeVectorValues,
+    candidateIds: string[] | null,
+    maxDistance: number | null,
+    limit: number,
+  ): NativeVectorMatch[]
+  /** Leaves out the vector itself. */
+  searchVectorsById(
+    collection: string,
+    id: string,
+    candidateIds: string[] | null,
+    maxDistance: number | null,
+    limit: number,
+  ): NativeVectorMatch[]
+  listGraphs(): { name: string; nodeCount: bigint; edgeCount: bigint }[]
+  createGraph(name: string): void
+  deleteGraph(name: string): void
+  hasGraphNode(graph: string, nodeId: string): boolean
+  getGraphNode(graph: string, nodeId: string): NativeGraphNode
+  putGraphNode(node: NativeGraphNode): void
+  /** Deletes the node's edges too. */
+  deleteGraphNode(graph: string, nodeId: string): void
+  putGraphEdge(edge: NativeGraphEdge): void
+  deleteGraphEdge(edge: NativeGraphEdge): void
+  graphNeighbors(options: {
+    graphName: string
+    nodeId: string
+    direction: "outgoing" | "incoming"
+    limit: number
+  }): { nodeId: string; kind: string; edgeType: string }[]
+  graphScan(options: { graphName: string; nodeLimit: number; edgeLimit: number }): {
+    nodes: { nodeKey: bigint; nodeId: string; kind: string }[]
+    edges: { sourceNodeKey: bigint; edgeType: string; targetNodeKey: bigint }[]
+    hasMoreNodes: boolean
+    hasMoreEdges: boolean
+  }
 }
 
 export interface ZovaNativeDatabaseConstructor {

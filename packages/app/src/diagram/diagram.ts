@@ -28,6 +28,8 @@ export interface DiagramLink {
   readonly optional: boolean
   /** At most one row has each link. */
   readonly single: boolean
+  /** An edge of a graph, which has an arrow instead of the signs for how many rows there are. */
+  readonly arrow?: boolean
 }
 
 export interface DiagramModel {
@@ -142,6 +144,36 @@ export function buildDiagram(schema: string, details: ReadonlyMap<string, Object
     tables.push(sized(name, [...columns].map((column) => ({ name: column, type: "", key: null })), true))
   }
   return { tables, links }
+}
+
+/** A graph, with a box for each node that shows its kind and the types of the edges from it. */
+export function buildGraph(
+  nodes: readonly { id: string; kind: string }[],
+  edges: readonly { from: string; type: string; to: string }[],
+): DiagramModel {
+  const types = new Map<string, Set<string>>(nodes.map(({ id }) => [id, new Set()]))
+  for (const { from, type } of edges) types.get(from)!.add(type)
+  return {
+    tables: nodes.map(({ id, kind }) =>
+      sized(
+        id,
+        [
+          { name: "", type: kind, key: null },
+          ...[...types.get(id)!].map((type) => ({ name: type, type: "→", key: null })),
+        ],
+        false,
+      ),
+    ),
+    links: edges.map(({ from, type, to }) => ({
+      from,
+      fromColumns: [type],
+      to,
+      toColumns: [],
+      optional: false,
+      single: false,
+      arrow: true,
+    })),
+  }
 }
 
 /** The tables that links join, directly or through others. */
@@ -383,6 +415,11 @@ export function drawDiagram(
       commands.push({ op: "line", x1: xa, y1: ya, x2: xb, y2: yb, stroke, lineWidth })
     const mark = 5 * zoom
     const out = 10 * zoom
+    if (link.arrow) {
+      line(x2 + toSide * out, y2 - mark, x2, y2)
+      line(x2 + toSide * out, y2 + mark, x2, y2)
+      continue
+    }
     // The usual signs: a crow's foot for many rows, a bar for one, a circle for none.
     if (link.single) line(x1 + (fromSide * out) / 2, y1 - mark, x1 + (fromSide * out) / 2, y1 + mark)
     else {

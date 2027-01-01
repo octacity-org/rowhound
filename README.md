@@ -199,6 +199,10 @@ read-only**, which is on by default.
   save an object to a file.
 - **Key-value data:** look through namespaces, find keys by how they start, and
   add, change or delete entries as text or as hexadecimal digits.
+- **Vectors:** create collections, add and change vectors, and find the ones
+  nearest to numbers that you type or to another vector.
+- **Graphs:** draw a graph, follow its edges from node to node, and add, change or
+  delete nodes and edges.
 
 ## Known limitations
 

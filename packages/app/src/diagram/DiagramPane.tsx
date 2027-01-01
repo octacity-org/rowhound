@@ -20,7 +20,12 @@ const ZOOM_STEP = 1.25
 /** How far a line of a mouse wheel moves the diagram. */
 const WHEEL_LINE = 40
 
-function DiagramCanvas(props: { model: DiagramModel; theme: Accessor<ShellTheme> }) {
+export function DiagramCanvas(props: {
+  model: DiagramModel
+  /** What is in it, in a few words. */
+  summary: string
+  theme: Accessor<ShellTheme>
+}) {
   const start = layOut(props.model)
   const [positions, setPositions] = createSignal<Positions>(start)
   const [selected, setSelected] = createSignal<string | null>(null)
@@ -109,7 +114,7 @@ function DiagramCanvas(props: { model: DiagramModel; theme: Accessor<ShellTheme>
         }}
       >
         <Text style={{ ...ONE_LINE, flexGrow: 1, width: 0, fontSize: 12, color: props.theme().textMuted }}>
-          {`${props.model.tables.length} tables, ${props.model.links.length} links`}
+          {props.summary}
         </Text>
         <ActionButton
           theme={props.theme}
@@ -205,7 +210,13 @@ export function DiagramPane(props: DiagramPaneProps) {
       <Show when={model()?.tables.length === 0}>{message("This schema has no tables.")}</Show>
       {/* Keyed, so another schema starts with its own layout. */}
       <Show when={model()?.tables.length ? model() : null} keyed>
-        {(shown: DiagramModel) => <DiagramCanvas model={shown} theme={props.theme} />}
+        {(shown: DiagramModel) => (
+          <DiagramCanvas
+            model={shown}
+            summary={`${shown.tables.length} tables, ${shown.links.length} links`}
+            theme={props.theme}
+          />
+        )}
       </Show>
     </View>
   )

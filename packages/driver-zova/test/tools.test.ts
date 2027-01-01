@@ -226,3 +226,110 @@ describe("key-value data", () => {
     expect((await reader.call("namespaces", {})).length).toBe(1)
   })
 })
+
+describe("vectors", () => {
+  test("are listed, changed and searched in each element type", async () => {
+    const reader = await open({ readOnly: true })
+    expect(await reader.call("collections", { store: null })).toEqual([])
+    const { call } = await open()
+    const at = { store: null }
+    for (const elementType of ["f32", "f16", "i8"] as const) {
+      const collection = `by ${elementType}'s`
+      const there = { ...at, collection }
+      await call("createCollection", { ...there, dimensions: 2, metric: "l2", elementType })
+      await call("putVector", { ...there, id: "a'1", values: [1, 2] })
+      await call("putVector", { ...there, id: "b", values: [4, 6] })
+      await call("putVector", { ...there, id: "c", values: [100, 100] })
+      expect(await reader.call("vector", { ...there, id: "a'1" })).toEqual([1, 2])
+      expect(await reader.call("vector", { ...there, id: "gone" })).toBeNull()
+      expect(await reader.call("vectors", { ...there, limit: 2 })).toEqual({ ids: ["a'1", "b"], more: true })
+      expect(await reader.call("vectors", { ...there, after: "b", limit: 2 })).toEqual({ ids: ["c"], more: false })
+      expect(await reader.call("searchVectors", { ...there, values: [1, 2], limit: 2 })).toEqual([
+        { id: "a'1", distance: 0 },
+        { id: "b", distance: 5 },
+      ])
+      expect(await reader.call("searchVectors", { ...there, near: "a'1", limit: 5, maxDistance: 6 })).toEqual([
+        { id: "b", distance: 5 },
+      ])
+      expect(await failure(call("putVector", { ...there, id: "d", values: [1] }))).toBe(
+        "The vectors of this collection have 2 numbers, not 1.",
+      )
+      await call("deleteVector", { ...there, id: "b" })
+    }
+    expect((await reader.call("collections", at)).map(({ name, count }) => [name, count])).toEqual([
+      ["by f16's", 2],
+      ["by f32's", 2],
+      ["by i8's", 2],
+    ])
+    expect(await failure(call("putVector", { ...at, collection: "by i8's", id: "d", values: [1, 200] }))).toBe(
+      "This collection holds whole numbers from -128 to 127.",
+    )
+    expect(await reader.call("vector", { ...at, collection: "by f16's", id: "c" })).toEqual([100, 100])
+    await call("putVector", { ...at, collection: "by f32's", id: "x", values: [0.1, 1e-7] })
+    expect(await reader.call("vector", { ...at, collection: "by f32's", id: "x" })).toEqual([0.1, 1e-7])
+    await call("deleteCollection", { ...at, collection: "by i8's" })
+    expect((await reader.call("collections", at)).length).toBe(2)
+  })
+})
+
+describe("graphs", () => {
+  test("are listed, changed and read from a store", async () => {
+    const reader = await open({ readOnly: true })
+    expect(await reader.call("graphs", { store: null })).toEqual([])
+    const { call } = await open()
+    await call("createStore", { role: "graph", path: join(dir, "g.zova") })
+    const graph = { store: "default", graph: "people" }
+    await call("createGraph", graph)
+    expect(await failure(call("createGraph", { ...graph, graph: "my people" }))).toBe(
+      'The name of a graph has only the letters A–Z and a–z, digits, and . _ : -, unlike "my people".',
+    )
+    await call("putNode", { ...graph, node: "ada", kind: "person", targetType: "none" })
+    await call("putNode", { ...graph, node: "bo", kind: "person", targetType: "external", targetNamespace: "web", targetRef: "bo" })
+    await call("putNode", { ...graph, node: "cy", kind: "cat", targetType: "none" })
+    await call("putEdge", { ...graph, from: "ada", type: "knows", to: "bo" })
+    await call("putEdge", { ...graph, from: "bo", type: "feeds", to: "cy" })
+    expect(await reader.call("graphs", { store: "default" })).toEqual([{ name: "people", nodes: 3, edges: 2 }])
+    expect(await reader.call("nodes", { ...graph, limit: 2 })).toEqual({
+      nodes: [
+        { id: "ada", kind: "person" },
+        { id: "bo", kind: "person" },
+      ],
+      more: true,
+    })
+    expect(await reader.call("nodes", { ...graph, after: "bo", limit: 2 })).toEqual({
+      nodes: [{ id: "cy", kind: "cat" }],
+      more: false,
+    })
+    expect(await reader.call("node", { ...graph, node: "bo", limit: 5 })).toEqual({
+      kind: "person",
+      targetType: "external",
+      targetNamespace: "web",
+      targetRef: "bo",
+      outgoing: [{ node: "cy", kind: "cat", type: "feeds" }],
+      incoming: [{ node: "ada", kind: "person", type: "knows" }],
+    })
+    expect(await reader.call("node", { ...graph, node: "gone", limit: 5 })).toBeNull()
+    expect(await reader.call("graph", { ...graph, nodes: 10, edges: 10 })).toEqual({
+      nodes: [
+        { id: "ada", kind: "person" },
+        { id: "bo", kind: "person" },
+        { id: "cy", kind: "cat" },
+      ],
+      edges: [
+        { from: "ada", type: "knows", to: "bo" },
+        { from: "bo", type: "feeds", to: "cy" },
+      ],
+      more: false,
+    })
+    // Edges to nodes that are not in it are left out.
+    expect(await reader.call("graph", { ...graph, nodes: 2, edges: 10 })).toMatchObject({
+      edges: [{ from: "ada", to: "bo" }],
+      more: true,
+    })
+    await call("deleteEdge", { ...graph, from: "ada", type: "knows", to: "bo" })
+    await call("deleteNode", { ...graph, node: "cy" })
+    expect(await reader.call("graphs", { store: "default" })).toEqual([{ name: "people", nodes: 2, edges: 0 }])
+    await call("deleteGraph", graph)
+    expect(await reader.call("graphs", { store: "default" })).toEqual([])
+  })
+})

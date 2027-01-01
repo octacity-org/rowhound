@@ -76,5 +76,6 @@ export interface ToolPage {
   readonly image?: string
   /** Called once the page is no longer shown. */
   dispose?(): void
-  readonly graph?: DiagramModel
+  /** Takes the room that the rest of the page leaves. */
+  readonly graph?: { readonly model: DiagramModel; readonly summary: string }
 }

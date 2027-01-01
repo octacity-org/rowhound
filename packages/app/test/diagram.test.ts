@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { ObjectConstraint, ObjectDetail } from "@rowhound/driver-api"
 import {
   buildDiagram,
+  buildGraph,
   drawDiagram,
   fitViewport,
   layOut,
@@ -124,4 +125,20 @@ describe("diagram", () => {
     expect(JSON.stringify(all)).not.toContain("NaN")
     expect(drawDiagram(shop, positions, { x: 1e5, y: 1e5, zoom: 1 }, size, null, theme)).toEqual([])
   })
+})
+
+test("draws a graph with arrows from the types of its edges", () => {
+  const nodes = [{ id: "ada", kind: "person" }, { id: "bo", kind: "knows" }]
+  const graph = buildGraph(nodes, [
+    { from: "ada", type: "knows", to: "bo" },
+    { from: "bo", type: "knows", to: "bo" },
+  ])
+  const size = { width: 800, height: 600 }
+  const positions = layOut(graph)
+  const drawn = drawDiagram(graph, positions, fitViewport(graph, positions, size), size, null, getShellTheme("dark"))
+  const count = (op: string) => drawn.filter((command) => command.op === op).length
+  // An arrowhead has two lines, and there are no signs for numbers of rows.
+  expect([count("path"), count("line"), count("circle")]).toEqual([2, 4, 0])
+  const texts = drawn.flatMap((command) => (command.op === "text" ? [command.text] : []))
+  for (const text of ["ada", "person", "bo", "knows"]) expect(texts).toContain(text)
 })

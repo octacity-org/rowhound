@@ -1,13 +1,17 @@
 import { errorText, type ZovaClient } from "./client"
 import type { FieldValues, PageLoader, ToolAction, ToolPage } from "./page"
 import { keyValuePage } from "./key-value"
+import { graphsPage } from "./graphs"
 import { objectsPage } from "./objects"
 import { storesPage } from "./stores"
+import { vectorsPage } from "./vectors"
 
 export const ZOVA_SECTIONS = [
   { id: "stores", label: "Store files", page: storesPage },
   { id: "objects", label: "Objects", page: objectsPage },
   { id: "key-value", label: "Key-value data", page: keyValuePage },
+  { id: "vectors", label: "Vectors", page: vectorsPage },
+  { id: "graphs", label: "Graphs", page: graphsPage },
 ] as const
 
 export type ZovaSection = (typeof ZOVA_SECTIONS)[number]["id"]
