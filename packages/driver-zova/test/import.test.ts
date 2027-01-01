@@ -36,7 +36,7 @@ test("runs a file, and explains why a whole Zova backup needs a file of its own"
     await expect(use((session) => session.import!({ sourcePath, onError: "undo" }, control))).rejects.toEqual({
       kind: "other",
       message:
-        "This file is a backup of a whole Zova database, so it cannot go into one that exists. Create a SQLite database file whose name ends in .zova, import the backup there, then open that file as Zova.",
+        "This file is a backup of a whole Zova database, so it cannot go into one that exists. Create a SQLite database file whose name ends in .zova, import the backup there, disconnect, then open that file as Zova.",
     })
   } finally {
     rmSync(dir, { recursive: true, force: true })

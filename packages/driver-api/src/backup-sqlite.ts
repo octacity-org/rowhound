@@ -41,11 +41,13 @@ function literal(column: string): string {
 /**
  * Writes a database that SQLite reads as a script that makes it again. `execute` runs a statement
  * on a session that nothing else uses. This follows the `.dump` command of SQLite's own shell.
+ * `setup` goes before the transaction of a script that makes a whole database.
  */
 export async function writeSqliteBackup(
   execute: (sql: string) => QueryHandle,
   options: BackupOptions,
   control: BackupControl,
+  setup = "",
 ): Promise<BackupResult> {
   const all = async (sql: string): Promise<Row[]> => {
     const handle = execute(sql)
@@ -60,7 +62,7 @@ export async function writeSqliteBackup(
   await execute("BEGIN").rowsAffected()
   try {
     return await writeBackupFile(options.destinationPath, control.signal, (write) =>
-      writeScript(all, execute, options, control, write),
+      writeScript(all, execute, options, control, setup, write),
     )
   } finally {
     await execute("ROLLBACK").rowsAffected()
@@ -72,6 +74,7 @@ async function writeScript(
   execute: (sql: string) => QueryHandle,
   options: BackupOptions,
   control: BackupControl,
+  setup: string,
   write: BackupWriter,
 ): Promise<BackupResult> {
   const { contents, scope } = options
@@ -110,6 +113,7 @@ async function writeScript(
 
   await write("-- SQL backup made by Rowhound\nPRAGMA foreign_keys = OFF;\n")
   if (structure && decoder) await write(`PRAGMA encoding = '${encoding}';\n`)
+  if (structure && !scope?.table) await write(setup)
   await write("BEGIN;\n")
   if (structure && !scope?.table) {
     for (const name of ["user_version", "application_id"]) {

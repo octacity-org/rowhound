@@ -8,14 +8,13 @@
   },
   "dependencies": {
     "@rowhound/driver-api": "workspace:*",
-    "zova-js": "1.6.0"
+    "zova-js": "2.0.0-alpha.5"
   },
   "optionalDependencies": {
-    "zova-db-darwin-arm64": "1.6.0",
-    "zova-db-darwin-x64": "1.6.0",
-    "zova-db-linux-arm64-gnu": "1.6.0",
-    "zova-db-linux-x64-gnu": "1.6.0",
-    "zova-db-windows-x64": "1.6.0"
+    "zova-db-darwin-arm64": "2.0.0-alpha.5",
+    "zova-db-linux-arm64-gnu": "2.0.0-alpha.5",
+    "zova-db-linux-x64-gnu": "2.0.0-alpha.5",
+    "zova-db-windows-x64": "2.0.0-alpha.5"
   },
   "scripts": {
     "test": "bun test"

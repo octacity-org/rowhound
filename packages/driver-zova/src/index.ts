@@ -5,7 +5,6 @@ import {
   importSql,
   sessionRunner,
   sqliteChecks,
-  toDriverError,
   writeSqliteBackup,
   type CellValue,
   type Column,
@@ -38,13 +37,32 @@ export const zovaDialect: Dialect = {
   quoteIdentifier: quoteSqliteIdentifier,
 }
 
-function mapZovaError(error: unknown): DriverError {
+function isConflict(error: unknown): boolean {
+  return /ZOVA_CONFLICT/.test(String(error))
+}
+
+function mapZovaError(error: unknown, inTransaction = false): DriverError {
   const message = error instanceof Error ? error.message : String(error)
   const code =
     typeof error === "object" && error !== null && "code" in error
       ? String((error as { code?: unknown }).code)
       : ""
 
+  if (/ZOVA_MIGRATION_REQUIRED/.test(message)) {
+    return createDriverError(
+      "other",
+      "This database was made by an older version of Zova, and Rowhound opens only Zova 2 databases. Zova 2's command-line tool can make a converted copy, which you can then open: zova migrate old.zova new.zova",
+    )
+  }
+  // Zova words some conflicts as "database is locked", but waiting does not help.
+  if (isConflict(error)) {
+    return createDriverError(
+      "other",
+      inTransaction
+        ? "Another connection changed the database first, so this transaction cannot be saved. Roll it back, then run all of it again."
+        : "Another connection changed the database at the same time, so nothing was saved. Run the statement again.",
+    )
+  }
   if (
     code === "ZOVA_BUSY" ||
     code.startsWith("SQLITE_BUSY") ||
@@ -75,27 +93,6 @@ function stripLeadingSqlComments(sql: string): string {
     break
   }
   return rest
-}
-
-/**
- * zova-js 1.6.0 does not report transaction state, so the driver infers it from
- * the SQL text. Known limitation: the reported state can be wrong when:
- * - `SAVEPOINT` is used outside a transaction (it starts one);
- * - `RELEASE` is used on the outermost savepoint (it commits);
- * - an error rolls the transaction back automatically.
- */
-function updateTransactionState(current: boolean, sql: string): boolean {
-  const head = stripLeadingSqlComments(sql)
-  if (/^BEGIN\b/i.test(head)) {
-    return true
-  }
-  if (/^(COMMIT|END)\b/i.test(head)) {
-    return false
-  }
-  if (/^ROLLBACK\b/i.test(head) && !/^ROLLBACK\s+(?:TRANSACTION\s+)?TO\b/i.test(head)) {
-    return false
-  }
-  return current
 }
 
 function bindParameters(stmt: NativeStatement, params: unknown[]): void {
@@ -205,7 +202,7 @@ function isWriteStatement(sql: string): boolean {
 function createZovaQueryHandle(
   db: ZovaNativeDatabase,
   onStart: (close: () => void) => void,
-  onStatementSucceeded: (sql: string) => void,
+  onStatementEnd: (error?: unknown) => void,
   sql: string,
   params?: unknown[],
 ): QueryHandle {
@@ -254,7 +251,7 @@ function createZovaQueryHandle(
       totalChangesBefore = db.totalChanges()
       if (colCount === 0) {
         stmt.step()
-        onStatementSucceeded(sql)
+        onStatementEnd()
         affected = Number(db.changes())
         exhausted = true
         cleanupStatement()
@@ -266,7 +263,8 @@ function createZovaQueryHandle(
       }
     } catch (error) {
       cleanupStatement()
-      initError = mapZovaError(error)
+      onStatementEnd(error)
+      initError = mapZovaError(error, db.inTransaction())
       throw initError
     }
   }
@@ -291,7 +289,7 @@ function createZovaQueryHandle(
           const step = stmt.step()
           if (step !== "row") {
             exhausted = true
-            onStatementSucceeded(sql)
+            onStatementEnd()
             const delta = Number(db.totalChanges() - totalChangesBefore)
             if (delta > 0 || isWriteStatement(sql)) {
               affected = delta
@@ -304,7 +302,8 @@ function createZovaQueryHandle(
       } catch (error) {
         exhausted = true
         cleanupStatement()
-        throw mapZovaError(error)
+        onStatementEnd(error)
+        throw mapZovaError(error, db.inTransaction())
       }
       return batch.length > 0 ? batch : null
     },
@@ -462,6 +461,12 @@ function createZovaIntrospector(db: ZovaNativeDatabase, showInternalTables: bool
   }
 }
 
+/** Such a backup sets the number that marks a file as a Zova database, in one of its first lines. */
+async function isWholeZovaBackup(path: string): Promise<boolean> {
+  const start = await Bun.file(path).slice(0, 1024).text().catch(() => "")
+  return start.includes("PRAGMA application_id = 1514362673;")
+}
+
 export const zovaDriver: Driver = {
   id: "zova",
   displayName: "Zova",
@@ -498,7 +503,8 @@ export const zovaDriver: Driver = {
     try {
       loadZovaNative().NativeDatabase.create(path).close()
     } catch (error) {
-      if (/ZOVA_DESTINATION_EXISTS/.test(String(error))) {
+      // Files that a deleted database left beside it can also stop Zova, whose message names them.
+      if (/ZOVA_DESTINATION_EXISTS/.test(String(error)) && existsSync(path)) {
         throw createDriverError("other", `A file already exists at ${path}`)
       }
       throw mapZovaError(error)
@@ -540,30 +546,37 @@ export const zovaDriver: Driver = {
       closeUnfinished?.()
       closeUnfinished = close
     }
-    let inTransaction = false
-    const onStatementSucceeded = (sql: string) => {
-      inTransaction = updateTransactionState(inTransaction, sql)
+    // After a conflict, Zova refuses every statement until the transaction is rolled back.
+    let conflicted = false
+    const onStatementEnd = (error?: unknown) => {
+      conflicted = isConflict(error)
     }
 
     const introspect = createZovaIntrospector(db, showInternalTables)
 
     const execute = (sql: string, params?: unknown[]): QueryHandle =>
-      createZovaQueryHandle(db, onStart, onStatementSucceeded, sql, params)
+      createZovaQueryHandle(db, onStart, onStatementEnd, sql, params)
 
-    const transaction = async (): Promise<TransactionState> => (inTransaction ? "open" : "idle")
+    const transaction = async (): Promise<TransactionState> => {
+      if (!db.inTransaction()) return "idle"
+      return conflicted ? "failed" : "open"
+    }
 
     return {
       introspect,
       execute,
-      backup: (options, control) => writeSqliteBackup(execute, options, control),
-      import: (options, control) =>
-        importSql(sessionRunner({ execute, transaction }), zovaDialect, options, control).catch((error) => {
-          if (!/table _zova_meta already exists/.test(toDriverError(error).message)) throw error
+      // Zova opens only files in WAL mode, which SQLite has to be told when it restores one.
+      backup: (options, control) =>
+        writeSqliteBackup(execute, options, control, "PRAGMA journal_mode = WAL;\n"),
+      async import(options, control) {
+        if (await isWholeZovaBackup(options.sourcePath)) {
           throw createDriverError(
             "other",
-            "This file is a backup of a whole Zova database, so it cannot go into one that exists. Create a SQLite database file whose name ends in .zova, import the backup there, then open that file as Zova.",
+            "This file is a backup of a whole Zova database, so it cannot go into one that exists. Create a SQLite database file whose name ends in .zova, import the backup there, disconnect, then open that file as Zova.",
           )
-        }),
+        }
+        return importSql(sessionRunner({ execute, transaction }), zovaDialect, options, control)
+      },
       transaction,
       async close(): Promise<void> {
         closeUnfinished?.()

@@ -122,8 +122,8 @@ finishes.
 
 - **PostgreSQL** backups are written by `pg_dump`, which has to be installed on
   your computer and be at least as new as the server.
-- **Zova:** to restore, run the file in an empty SQLite file whose name ends in
-  `.zova`.
+- **Zova:** to restore, import the file into an empty SQLite file whose name ends
+  in `.zova`, disconnect from it, then open it as Zova.
 
 ## Import from SQL
 
@@ -171,6 +171,20 @@ files, install version 2 of it. The `duckdb` command alone is not enough.
 - **Windows (PowerShell):** `$env:DUCKDB_INSTALL="shared"; irm https://install.duckdb.org/install.ps1 | iex`
 
 Then connect again; Rowhound does not need a restart.
+
+## Zova
+
+Rowhound uses Zova 2.0.0-alpha.5, a pre-release whose file format may still
+change before 2.0.0, so keep backups. It opens only Zova 2 databases. To open one
+made by Zova 1, make a converted copy with Zova 2's
+[command-line tool](https://github.com/ata-sesli/zova/releases/tag/v2.0.0-alpha.5),
+which leaves the original as it is. Zova 1 cannot open the copy.
+
+```bash
+zova migrate old.zova new.zova
+```
+
+Zova 2 does not support Intel Macs.
 
 ## Known limitations
 

@@ -32,6 +32,7 @@ export interface ZovaNativeDatabase {
   prepare(sql: string): NativeStatement
   changes(): bigint
   totalChanges(): bigint
+  inTransaction(): boolean
 }
 
 export interface ZovaNativeDatabaseConstructor {
@@ -64,10 +65,6 @@ export function loadZovaNative(): ZovaNativeBinding {
     cachedBinding = require("zova-db-darwin-arm64/zova.darwin-arm64.node") as ZovaNativeBinding
     return cachedBinding
   }
-  if (process.platform === "darwin" && process.arch === "x64") {
-    cachedBinding = require("zova-db-darwin-x64/zova.darwin-x64.node") as ZovaNativeBinding
-    return cachedBinding
-  }
   if (process.platform === "linux" && process.arch === "x64") {
     cachedBinding = require("zova-db-linux-x64-gnu/zova.linux-x64-gnu.node") as ZovaNativeBinding
     return cachedBinding
@@ -78,6 +75,6 @@ export function loadZovaNative(): ZovaNativeBinding {
   }
 
   throw new Error(
-    `Zova has no native addon for ${process.platform}-${process.arch} (Windows ARM64 is not supported by zova-js)`,
+    `Zova has no native addon for ${process.platform}-${process.arch} (Zova does not support Intel Macs or Windows on ARM)`,
   )
 }

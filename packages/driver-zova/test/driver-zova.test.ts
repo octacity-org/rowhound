@@ -202,6 +202,79 @@ describe("@rowhound/driver-zova (#15)", () => {
     })
   })
 
+  test("explains that a database of Zova 1 has to be converted first, and leaves it as it is", async () => {
+    await withTempDir(async (dir) => {
+      const dbPath = join(dir, "old.zova")
+      const old = new SqliteDatabase(dbPath, { create: true })
+      old.run("CREATE TABLE _zova_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+      old.run("INSERT INTO _zova_meta VALUES ('magic', 'zova'), ('format_version', '15')")
+      old.close()
+
+      const before = readFileSync(dbPath)
+      expect(await zovaDriver.connect({ path: dbPath }, {}, { readOnly: true }).catch((error) => error)).toEqual({
+        kind: "other",
+        message:
+          "This database was made by an older version of Zova, and Rowhound opens only Zova 2 databases. Zova 2's command-line tool can make a converted copy, which you can then open: zova migrate old.zova new.zova",
+      })
+      expect(readFileSync(dbPath).equals(before)).toBe(true)
+    })
+  })
+
+  test("knows about transactions that savepoints and errors start or end", async () => {
+    await withTempDir(async (dir) => {
+      const dbPath = join(dir, "savepoints.zova")
+      createZovaFile(dbPath, ["CREATE TABLE t (id INTEGER PRIMARY KEY)", "INSERT INTO t VALUES (1)"])
+      const session = await zovaDriver.connect({ path: dbPath, readOnly: "false" }, {}, { readOnly: false })
+      try {
+        await session.execute("SAVEPOINT a").rowsAffected()
+        expect(await session.transaction?.()).toBe("open")
+        await session.execute("RELEASE a").rowsAffected()
+        expect(await session.transaction?.()).toBe("idle")
+
+        await session.execute("BEGIN").rowsAffected()
+        await expect(session.execute("INSERT OR ROLLBACK INTO t VALUES (1)").rowsAffected()).rejects.toMatchObject({
+          message: expect.stringContaining("UNIQUE"),
+        })
+        expect(await session.transaction?.()).toBe("idle")
+      } finally {
+        await session.close()
+      }
+    })
+  })
+
+  test("a transaction that conflicts with another connection has failed until it is rolled back", async () => {
+    await withTempDir(async (dir) => {
+      const dbPath = join(dir, "conflict.zova")
+      createZovaFile(dbPath, ["CREATE TABLE t (id INTEGER PRIMARY KEY)"])
+      const config = { path: dbPath, busyTimeout: "50", readOnly: "false" }
+      const first = await zovaDriver.connect(config, {}, { readOnly: false })
+      const second = await zovaDriver.connect(config, {}, { readOnly: false })
+      const conflict = {
+        kind: "other",
+        message:
+          "Another connection changed the database first, so this transaction cannot be saved. Roll it back, then run all of it again.",
+      }
+      try {
+        await first.execute("BEGIN").rowsAffected()
+        await first.execute("SELECT count(*) FROM t").fetch(10)
+        await second.execute("INSERT INTO t VALUES (1)").rowsAffected()
+
+        await expect(first.execute("INSERT INTO t VALUES (2)").rowsAffected()).rejects.toEqual(conflict)
+        expect(await first.transaction?.()).toBe("failed")
+        await expect(first.execute("COMMIT").rowsAffected()).rejects.toEqual(conflict)
+        expect(await first.transaction?.()).toBe("failed")
+
+        await first.execute("ROLLBACK").rowsAffected()
+        expect(await first.transaction?.()).toBe("idle")
+        await first.execute("INSERT INTO t VALUES (2)").rowsAffected()
+        expect(await second.execute("SELECT count(*) FROM t").fetch(1)).toEqual([[{ kind: "integer", value: 2 }]])
+      } finally {
+        await second.close()
+        await first.close()
+      }
+    })
+  })
+
   test("maps ZOVA_BUSY to busy and syntax errors to syntax", async () => {
     await withTempDir(async (dir) => {
       const dbPath = join(dir, "errors.zova")
