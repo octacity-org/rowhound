@@ -12,6 +12,7 @@ export interface ShellCommandHandlers {
   onImportSql?: () => void
   onGenerateData?: () => void
   onShowDiagram?: () => void
+  onShowZova?: () => void
   onOpenSettings?: () => void
   onRunStatement?: () => void
   onRunAllStatements?: () => void
@@ -30,6 +31,7 @@ export interface ShellCommandAvailability {
   canImportSql?: () => boolean
   canGenerateData?: () => boolean
   canShowDiagram?: () => boolean
+  canShowZova?: () => boolean
   canRunQuery?: () => boolean
   canExplainQuery?: () => boolean
   canCancelQuery?: () => boolean
@@ -217,6 +219,13 @@ export function createAppCommands(
       menu: "View",
       enabled: availability.canShowDiagram ?? false,
       run: () => (handlers.onShowDiagram ?? noop)(),
+    },
+    {
+      id: "view.zova",
+      label: "Zova Features",
+      menu: "View",
+      enabled: availability.canShowZova ?? false,
+      run: () => (handlers.onShowZova ?? noop)(),
     },
     {
       id: "view.toggleSidebar",

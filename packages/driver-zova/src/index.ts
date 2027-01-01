@@ -3,6 +3,7 @@ import {
   createDriverError,
   encodeValue,
   importSql,
+  isDriverError,
   sessionRunner,
   sqliteChecks,
   writeSqliteBackup,
@@ -23,6 +24,10 @@ import {
   type TransactionState,
 } from "@rowhound/driver-api"
 import { loadZovaNative, type NativeStatement, type ZovaNativeDatabase } from "./native.ts"
+import { createZovaTools, runZovaTool, ZOVA_TOOLS } from "./tools.ts"
+
+export type * from "./tools.ts"
+export { zovaCall } from "./tools.ts"
 
 const DEFAULT_BUSY_TIMEOUT_MS = 5000
 const CLOSED_BY_NEXT_QUERY = "Result closed because another query started on this session"
@@ -42,7 +47,11 @@ function isConflict(error: unknown): boolean {
 }
 
 function mapZovaError(error: unknown, inTransaction = false): DriverError {
-  const message = error instanceof Error ? error.message : String(error)
+  // The addon puts a marker, a number and the code before its message.
+  const message = (error instanceof Error ? error.message : String(error)).replace(
+    /^__ZOVA_ERROR__:-?\d+:(\w+):(?:\1: )?/,
+    "$1: ",
+  )
   const code =
     typeof error === "object" && error !== null && "code" in error
       ? String((error as { code?: unknown }).code)
@@ -318,6 +327,7 @@ function createZovaIntrospector(db: ZovaNativeDatabase, showInternalTables: bool
   return {
     async schemas(): Promise<string[]> {
       try {
+        db.listStores()
         const rows = queryAllRecords(db, "PRAGMA database_list") as Array<{ name: string }>
         return rows.map((r) => r.name).filter(Boolean)
       } catch (error) {
@@ -562,12 +572,39 @@ export const zovaDriver: Driver = {
       return conflicted ? "failed" : "open"
     }
 
+    const tools = createZovaTools({
+      db,
+      native: loadZovaNative(),
+      path,
+      readOnly,
+      query: (sql) => queryAllRecords(db, sql),
+    })
+
     return {
       introspect,
       execute,
-      // Zova opens only files in WAL mode, which SQLite has to be told when it restores one.
-      backup: (options, control) =>
-        writeSqliteBackup(execute, options, control, "PRAGMA journal_mode = WAL;\n"),
+      extras: {
+        [ZOVA_TOOLS]: {
+          label: "Zova's own features",
+          async run(text) {
+            try {
+              return await runZovaTool(tools, text)
+            } catch (error) {
+              throw isDriverError(error) ? error : mapZovaError(error)
+            }
+          },
+        },
+      },
+      async backup(options, control) {
+        // Zova opens only files in WAL mode, which SQLite has to be told when it restores one.
+        const { warnings } = await writeSqliteBackup(execute, options, control, "PRAGMA journal_mode = WAL;\n")
+        if (options.scope || options.contents === "structure") return { warnings }
+        const left = db.listStores().map(
+          ({ role, name, path }) =>
+            `The data in the ${role} store "${name}" is not in the backup, because it is in a file of its own: ${path}`,
+        )
+        return { warnings: [...warnings, ...left] }
+      },
       async import(options, control) {
         if (await isWholeZovaBackup(options.sourcePath)) {
           throw createDriverError(

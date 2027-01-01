@@ -241,6 +241,45 @@ describe("DriverConnection", () => {
     await connection.close()
   })
 
+  test("gives a task the database to itself, and opens other sessions afterwards", async () => {
+    let open = 0
+    const connection = new DriverConnection({
+      createWorker: () => {
+        open += 1
+        const { worker } = createInMemoryWorker(createFakeDriver())
+        const terminate = worker.terminate.bind(worker)
+        return { ...worker, terminate: () => (open -= 1, terminate()) }
+      },
+      config: {},
+      secrets: {},
+    })
+    await connection.openSession()
+    await connection.metadata()
+    expect(open).toBe(2)
+
+    let end = () => {}
+    const running = connection.withSession(() => new Promise<void>((resolve) => (end = resolve)))
+    await Bun.sleep(5)
+    expect(() => connection.exclusive(async () => {})).toThrow("Another task")
+    expect(open).toBe(3)
+    end()
+    await running
+
+    const events: string[] = []
+    const alone = connection.exclusive(async () => {
+      events.push(`${open} open`)
+      await Bun.sleep(5)
+      events.push("done")
+    })
+    const later = connection.openSession().then(() => events.push("opened"))
+    await Promise.all([alone, later])
+    expect(events).toEqual(["1 open", "done", "opened"])
+    await expect(connection.exclusive(async () => Promise.reject(new Error("no")))).rejects.toThrow("no")
+    await connection.metadata()
+    await connection.close()
+    expect(open).toBe(0)
+  })
+
   test("enforces maxSessions cap and keeps one metadata session separate", async () => {
     const driver = createFakeDriver()
     const connection = new DriverConnection({

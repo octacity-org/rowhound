@@ -37,7 +37,8 @@ import { DiagramPane } from "./src/diagram/DiagramPane"
 import { GenerateDialog } from "./src/workspace/GenerateDialog"
 import { SqlImportDialog } from "./src/workspace/SqlImportDialog"
 import { HistoryDialog } from "./src/workspace/HistoryDialog"
-import { canExplain, createWorkspace } from "./src/workspace/workspace"
+import { canExplain, createWorkspace, hasZovaTools } from "./src/workspace/workspace"
+import { ZovaPane } from "./src/zova/ZovaPane"
 import {
   EditorPane,
   ResultsPane,
@@ -143,6 +144,7 @@ function RowhoundApp() {
         onImportSql: () => void workspace.openImport(),
         onGenerateData: () => void workspace.openGenerate(),
         onShowDiagram: () => void workspace.openDiagram(),
+        onShowZova: () => void workspace.openZova(),
         onOpenSettings: () => setSettingsOpen(true),
         onOpenHistory: () => setHistoryOpen(true),
         onNewQueryTab: () => void workspace.newTab(),
@@ -161,10 +163,14 @@ function RowhoundApp() {
         canImportSql: () => workspace.activeTab()?.connection.saved.readOnly === false,
         canGenerateData: () => workspace.activeTab()?.connection.saved.readOnly === false,
         canShowDiagram: () => workspace.activeTab() !== null,
-        canRunQuery: () => !workspace.diagram() && workspace.activeTab()?.view().running === false,
+        canShowZova: () => {
+          const connection = workspace.activeTab()?.connection
+          return connection !== undefined && hasZovaTools(connection)
+        },
+        canRunQuery: () => !workspace.covered() && workspace.activeTab()?.view().running === false,
         canExplainQuery: () => {
           const tab = workspace.activeTab()
-          return Boolean(tab && !workspace.diagram() && canExplain(tab.connection) && !tab.view().running)
+          return Boolean(tab && !workspace.covered() && canExplain(tab.connection) && !tab.view().running)
         },
         canCancelQuery: () => workspace.activeTab()?.view().running === true,
         canManageTransaction: () => {
@@ -202,16 +208,29 @@ function RowhoundApp() {
           />
         )
       }
-      covered={() => workspace.diagram() !== null}
+      covered={workspace.covered}
       cover={
-        <Show when={workspace.diagram()}>
-          <DiagramPane
-            diagram={workspace.diagram()!}
-            onSchema={(schema) => void workspace.openDiagram(schema)}
-            onClose={workspace.closeDiagram}
-            theme={theme}
-          />
-        </Show>
+        <>
+          <Show when={workspace.diagram()}>
+            <DiagramPane
+              diagram={workspace.diagram()!}
+              onSchema={(schema) => void workspace.openDiagram(schema)}
+              onClose={workspace.closeDiagram}
+              theme={theme}
+            />
+          </Show>
+          <Show when={workspace.zova()}>
+            <ZovaPane
+              view={workspace.zova()!}
+              tools={workspace.zovaTools}
+              selectFile={async () => (await selectFiles({ multiple: false }))?.[0] ?? null}
+              selectFolder={async () => (await selectFiles({ multiple: false, directories: true }))?.[0] ?? null}
+              selectSavePath={(suggestedName) => selectSavePath({ suggestedName })}
+              onClose={workspace.closeZova}
+              theme={theme}
+            />
+          </Show>
+        </>
       }
       editor={<EditorPane workspace={workspace} theme={theme} />}
       results={<ResultsPane workspace={workspace} theme={theme} />}

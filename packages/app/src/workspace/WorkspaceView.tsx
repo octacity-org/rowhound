@@ -103,7 +103,7 @@ export function WorkspaceHeader(props: PaneProps) {
           <Icon name="lock" colour={theme().textMuted} size={13} />
         </Show>
       </View>
-      <Show when={view() && !workspace.diagram()}>
+      <Show when={view() && !workspace.covered()}>
         <Show
           when={!view()!.running}
           fallback={

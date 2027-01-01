@@ -122,6 +122,8 @@ finishes.
 
 - **PostgreSQL** backups are written by `pg_dump`, which has to be installed on
   your computer and be at least as new as the server.
+- **Zova:** the backup does not hold the data in separate store files, and
+  Rowhound names the files that it leaves out. Copy those yourself.
 - **Zova:** to restore, import the file into an empty SQLite file whose name ends
   in `.zova`, disconnect from it, then open it as Zova.
 
@@ -185,6 +187,14 @@ zova migrate old.zova new.zova
 ```
 
 Zova 2 does not support Intel Macs.
+
+**View → Zova Features** shows what Zova has beyond SQL. To change something
+there, the connection must allow changes: edit it and turn off **Open file
+read-only**, which is on by default.
+
+- **Store files:** keep objects, vectors or graphs in files of their own. You can
+  make a store file, move existing data into one, detach it, and attach it again.
+  Zova needs all files of a database to open it, so keep them together.
 
 ## Known limitations
 

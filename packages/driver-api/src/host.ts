@@ -70,6 +70,7 @@ export class DriverSession {
   private readonly exporting = new Set<number>()
   private supportsCancel = false
   private closed = false
+  private closing: Promise<void> | null = null
   private lost = false
   private onMessageBound: ((event: { data?: unknown }) => void) | null = null
   private onErrorBound: ((event: { message?: string; error?: unknown }) => void) | null = null
@@ -291,8 +292,12 @@ export class DriverSession {
     await this.send({ type: "cancel-task" })
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
+  /** Resolves once the session is closed, also when another call closes it. */
+  close(): Promise<void> {
+    return (this.closing ??= this.closeOnce())
+  }
+
+  private async closeOnce(): Promise<void> {
     this.closed = true
     try {
       if (this.worker && !this.lost) {
@@ -380,6 +385,8 @@ export class DriverConnection {
   private tunnel: SshTunnelHandle | null = null
   private tunnelStarting: Promise<SshTunnelHandle> | null = null
   private closed = false
+  /** While something has the database to itself, which new sessions wait for. */
+  private exclusiveRun: Promise<void> | null = null
   readonly maxSessions: number
 
   constructor(private readonly options: DriverConnectionOptions) {
@@ -451,6 +458,7 @@ export class DriverConnection {
   }
 
   async openSession(): Promise<DriverSession> {
+    while (this.exclusiveRun) await this.exclusiveRun
     if (this.closed) {
       throw createDriverError("connection-lost", "Connection is closed")
     }
@@ -490,6 +498,7 @@ export class DriverConnection {
   }
 
   async metadata(): Promise<DriverSession> {
+    while (this.exclusiveRun) await this.exclusiveRun
     if (this.closed) {
       throw createDriverError("connection-lost", "Connection is closed")
     }
@@ -562,6 +571,44 @@ export class DriverConnection {
     )
   }
 
+  /** Gives `run` a session of its own. Aborting `signal` closes nothing: `run` has to watch it. */
+  async withSession<T>(
+    run: (session: DriverSession, signal: AbortSignal) => Promise<T>,
+    options: { readOnly?: boolean; signal?: AbortSignal } = {},
+  ): Promise<T> {
+    if (!options.readOnly) this.refuseReadOnly()
+    while (this.exclusiveRun) await this.exclusiveRun
+    return this.runTask(options.readOnly ?? false, "Stopped", options.signal, run)
+  }
+
+  /**
+   * Closes every other session first. Sessions that are asked for meanwhile open afterwards.
+   * Throws at once, with nothing closed, while a task runs.
+   */
+  exclusive<T>(run: (session: DriverSession) => Promise<T>): Promise<T> {
+    this.refuseReadOnly()
+    if (this.exclusiveRun || this.tasks.size > 0 || this.pendingSessionOpens > 0) {
+      throw createDriverError(
+        "busy",
+        "Another task of this connection is using the database. Wait for it to finish, or stop it.",
+      )
+    }
+    const task = this.runAlone(run)
+    this.exclusiveRun = task.then(
+      () => {},
+      () => {},
+    ).then(() => {
+      this.exclusiveRun = null
+    })
+    return task
+  }
+
+  private async runAlone<T>(run: (session: DriverSession) => Promise<T>): Promise<T> {
+    const metadata = this.metadataSession ?? (await this.metadataConnecting?.catch(() => null))
+    await Promise.all([...this.sessions, ...(metadata ? [metadata] : [])].map((session) => session.close()))
+    return this.runTask(false, "Stopped", undefined, run)
+  }
+
   private refuseReadOnly(): void {
     if (this.options.readOnly) {
       throw createDriverError("other", "This connection is read-only.")
@@ -572,7 +619,7 @@ export class DriverConnection {
     readOnly: boolean,
     cancelledMessage: string,
     signal: AbortSignal | undefined,
-    run: (session: DriverSession) => Promise<T>,
+    run: (session: DriverSession, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     if (this.closed) {
       throw createDriverError("connection-lost", "Connection is closed")
@@ -595,7 +642,7 @@ export class DriverConnection {
     readOnly: boolean,
     cancelledMessage: string,
     signal: AbortSignal,
-    run: (session: DriverSession) => Promise<T>,
+    run: (session: DriverSession, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const session = new DriverSession({
       createWorker: this.options.createWorker,
@@ -618,7 +665,7 @@ export class DriverConnection {
       await session.connect()
       throwIfCancelled()
       connected = true
-      return await run(session)
+      return await run(session, signal)
     } catch (error) {
       // A session that closes while it connects reports that instead.
       if (!connected) throwIfCancelled()

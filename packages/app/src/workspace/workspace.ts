@@ -24,6 +24,7 @@ import {
   type Driver,
   type DriverError,
   type DriverQueryHandle,
+  type DriverSession,
   type ExportFormat,
   type SshTunnelFactory,
   type WorkerLike,
@@ -33,6 +34,8 @@ import type { TextareaController } from "@solo/solid"
 import { buildDiagram, type DiagramModel } from "../diagram/diagram"
 import { createOpenConnection, type OpenConnection } from "../connections/open-connection"
 import { SSH_SECRET_FIELDS, type SavedConnection } from "../connections/store"
+import { createZovaClient } from "../zova/client"
+import { createZovaTools, type ZovaToolsController, type ZovaView } from "../zova/tools"
 import { createHighlighter, type Highlighter } from "../editor/highlight"
 import { errorOffset, lineAndColumn, statementsToRun } from "../editor/statements"
 import type { QueryHistoryInput } from "../history"
@@ -211,6 +214,15 @@ export interface Workspace {
   /** Shows a schema of the active connection as a diagram. */
   openDiagram(schema?: string): Promise<void>
   closeDiagram(): void
+  /** The open view of Zova's own features, which hides the editor, or `null`. */
+  zova: Accessor<ZovaView | null>
+  /** What the open view does, or `null`. */
+  zovaTools(): ZovaToolsController | null
+  /** Shows the view for the active connection, as it was left. */
+  openZova(): Promise<void>
+  closeZova(): void
+  /** Whether something hides the editor and the results. */
+  covered: Accessor<boolean>
   /**
    * Saves the active tab's SQL to its associated `.sql` file, or asks where to
    * save it first. With `saveAs`, always asks for a destination path.
@@ -303,6 +315,11 @@ export function canExplain(connection: OpenConnection): boolean {
   return connection.saved.driverId === "postgres"
 }
 
+/** Whether the connection's database has the features that the Zova view shows. */
+export function hasZovaTools(connection: OpenConnection): boolean {
+  return connection.saved.driverId === "zova"
+}
+
 type ExplainMode = "estimate" | "analyze"
 
 // Run as statements rather than through the driver's extras, which cannot be cancelled.
@@ -346,7 +363,14 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
   function showDiagram(next: DiagramView | null) {
     diagram = next
     setDiagramView(next)
+    zova = null
+    setZovaView(null)
   }
+
+  /** Each is kept while its connection is open, since an action can go on while the view is closed. */
+  const zovaTools = new Map<OpenConnection, ZovaToolsController>()
+  let zova: OpenConnection | null = null
+  const [zovaView, setZovaView] = createSignal<ZovaView | null>(null)
 
   function publishTabs() {
     setTabsView([...tabs])
@@ -884,6 +908,64 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     }
   }
 
+  /** Closes the connection's other sessions while `run` works, then reconnects its tabs. */
+  async function withDatabaseAlone<T>(
+    connection: OpenConnection,
+    run: (session: DriverSession) => Promise<T>,
+  ): Promise<T> {
+    const own = tabs.filter((tab) => tab.connection === connection)
+    for (const tab of own) {
+      if (tab.running) {
+        throw createDriverError("busy", `${tab.title} is running a query. Wait for it to finish, or cancel it.`)
+      }
+      if (connection.sessions.checkClose(tab.id).needsConfirmation) {
+        throw createDriverError("busy", `${tab.title} has an open transaction. Commit it or roll it back first.`)
+      }
+    }
+    const work = connection.driverConnection.exclusive(run)
+    // The new sessions open once the work is done.
+    const reconnected = own.map(async (tab) => {
+      closeResults(tab)
+      const reconnecting = connection.sessions.reconnectTab(tab.id)
+      tab.publish()
+      await reconnecting.catch(() => undefined)
+      tab.publish()
+    })
+    try {
+      return await work
+    } finally {
+      await Promise.all(reconnected)
+    }
+  }
+
+  async function openZova(): Promise<void> {
+    if (!active || !hasZovaTools(active.connection)) return
+    const { connection } = active
+    const { saved, driverConnection } = connection
+    let tools = zovaTools.get(connection)
+    if (!tools) {
+      tools = createZovaTools({
+        client: createZovaClient({
+          connection: driverConnection,
+          // A Zova file opens read-only unless its connection says otherwise.
+          canWrite: !saved.readOnly && saved.config.readOnly === "false",
+          alone: (run) => withDatabaseAlone(connection, run),
+        }),
+        connectionName: saved.name,
+        ask: options.ask,
+        publish() {
+          if (zova === connection) setZovaView(zovaTools.get(connection)!.view())
+        },
+        onChanged: () => void connection.schema.refresh(),
+      })
+      zovaTools.set(connection, tools)
+    }
+    showDiagram(null)
+    zova = connection
+    setZovaView(tools.view())
+    if (!tools.view().running) await tools.reload()
+  }
+
   async function openGenerate(scope?: { schema: string; table?: string }): Promise<void> {
     if (generate) return
     if (!active) {
@@ -1092,6 +1174,20 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       if (buttons[clicked] !== "Stop") return false
       generate.controller.abort()
     }
+    for (const [connection, tools] of zovaTools) {
+      const { running } = tools.view()
+      if (!running) continue
+      const buttons = ["Stop and quit", "Cancel"]
+      const clicked = await options
+        .ask({
+          message: `"${running.action.label.replace("…", "")}" is running on ${connection.saved.name}`,
+          detail: "Quitting stops it.",
+          buttons,
+        })
+        .catch(() => 1)
+      if (buttons[clicked] !== "Stop and quit") return false
+      tools.stop()
+    }
     for (const [resolution, tab] of resolutions) {
       try {
         await tab.connection.sessions[resolution](tab.id)
@@ -1106,7 +1202,13 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       }
     }
     // The app would not end before a database that runs inside it has finished its statement.
-    const stopped = Promise.all([backupRun, importRun, generateRun, ...tabs.map(cancelStatement)])
+    const stopped = Promise.all([
+      backupRun,
+      importRun,
+      generateRun,
+      ...[...zovaTools.values()].map((tools) => tools.idle()),
+      ...tabs.map(cancelStatement),
+    ])
     await Promise.race([stopped, Bun.sleep(QUIT_CANCEL_WAIT_MS)])
     return true
   }
@@ -1160,8 +1262,11 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     const index = tabs.indexOf(tab)
     tabs = tabs.filter((other) => other !== tab)
     if (active === tab) active = tabs[Math.max(0, index - 1)] ?? null
+    if (zova && zova !== active?.connection) showDiagram(null)
     publishTabs()
     if (!tabs.some((other) => other.connection === connection)) {
+      zovaTools.get(connection)?.stop()
+      zovaTools.delete(connection)
       await connection.driverConnection.close().catch(() => undefined)
     }
   }
@@ -1241,6 +1346,11 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
     diagram: diagramView,
     openDiagram,
     closeDiagram: () => showDiagram(null),
+    zova: zovaView,
+    zovaTools: () => (zova && zovaTools.get(zova)) ?? null,
+    openZova,
+    closeZova: () => showDiagram(null),
+    covered: () => diagramView() !== null || zovaView() !== null,
     generate: generateView,
     openGenerate,
     selectGenerateSchema,
@@ -1291,6 +1401,8 @@ export function createWorkspace(options: WorkspaceOptions): Workspace {
       active = null
       showDiagram(null)
       publishTabs()
+      for (const tools of zovaTools.values()) tools.stop()
+      zovaTools.clear()
       for (const connection of connections) {
         await connection.driverConnection.close().catch(() => undefined)
       }

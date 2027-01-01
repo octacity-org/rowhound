@@ -25,6 +25,24 @@ export interface NativeStatement {
   columnBlob(index: number): Uint8Array | null
 }
 
+export type StoreRole = "object" | "vector" | "graph"
+
+export interface NativeStoreInfo {
+  role: StoreRole
+  name: string
+  slot: number
+  path: string
+}
+
+export interface NativeSplitStoreCounts {
+  objects: bigint
+  vectorCollections: bigint
+  vectors: bigint
+  graphs: bigint
+  nodes: bigint
+  edges: bigint
+}
+
 export interface ZovaNativeDatabase {
   readonly closed: boolean
   close(): void
@@ -33,6 +51,11 @@ export interface ZovaNativeDatabase {
   changes(): bigint
   totalChanges(): bigint
   inTransaction(): boolean
+  /** Also brings this handle's schemas up to date with stores that others added or removed. */
+  listStores(): NativeStoreInfo[]
+  bindStore(role: StoreRole, path: string, name?: string): void
+  splitStore(role: StoreRole, path: string, name?: string): NativeSplitStoreCounts
+  unbindStore(role: StoreRole, name?: string): void
 }
 
 export interface ZovaNativeDatabaseConstructor {
@@ -43,6 +66,7 @@ export interface ZovaNativeDatabaseConstructor {
 
 export interface ZovaNativeBinding {
   NativeDatabase: ZovaNativeDatabaseConstructor
+  createStore(role: StoreRole, path: string): void
 }
 
 let cachedBinding: ZovaNativeBinding | null = null

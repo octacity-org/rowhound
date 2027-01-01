@@ -69,7 +69,9 @@ All types live in `@rowhound/driver-api` (`packages/driver-api/src/types.ts`):
   - `cancel?(handle)`: optional cooperative query cancellation. If omitted,
     `DriverConnection` terminates the Worker and reconnects automatically.
   - `transaction?()`: optional transaction state (`"idle" | "open" | "failed"`).
-  - `extras?`: database-specific actions such as `"explain"`.
+  - `extras?`: database-specific actions such as `"explain"`. The Zova driver has
+    one extra for all of Zova's own features (`packages/driver-zova/src/tools.ts`),
+    which the app's Zova view calls with `zovaCall`.
   - `backup?(options, control)`: optional. Writes the database, or the part in
     `options.scope`, to an SQL file. Use `writeBackupFile` or `replaceFile`, which
     leave no unfinished file behind, report progress through
